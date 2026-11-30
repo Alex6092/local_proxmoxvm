@@ -16,12 +16,16 @@
 
 namespace local_proxmoxvm\task;
 
+use local_proxmoxvm\course_vm;
+use local_proxmoxvm\vm_access;
 use local_proxmoxvm\vm_manager;
 
 defined('MOODLE_INTERNAL') || die();
 
 /**
- * Scheduled task: refresh cached status/IP for ready VMs.
+ * Scheduled task: create/delete the course VMs that enrolments call for
+ * (safety net for the event observers), refresh cached status/IP for ready
+ * VMs, and re-stop any running VM whose access is closed.
  *
  * @package    local_proxmoxvm
  * @copyright  2026 Alexandre Gremont
@@ -43,9 +47,26 @@ class reconcile extends \core\task\scheduled_task {
             return;
         }
 
+        foreach (course_vm::get_enabled_courseids() as $courseid) {
+            try {
+                $stats = course_vm::sync($courseid);
+                if ($stats['created'] || $stats['removed']) {
+                    mtrace("local_proxmoxvm course {$courseid}: " . json_encode($stats));
+                }
+            } catch (\Throwable $e) {
+                mtrace("local_proxmoxvm course {$courseid} sync failed: " . $e->getMessage());
+            }
+        }
+
+        // Closed VMs must stay stopped, even if restarted outside Moodle (node
+        // reboot with onboot, Proxmox UI...).
+        $access = new vm_access();
         $records = $DB->get_records(vm_manager::TABLE, ['provisionstate' => vm_manager::STATE_READY]);
         foreach ($records as $record) {
             vm_manager::refresh_status($record);
+            if (($record->status ?? '') === 'running' && !$access->is_open($record)) {
+                vm_manager::request_poweroff((int) $record->id);
+            }
         }
     }
 }

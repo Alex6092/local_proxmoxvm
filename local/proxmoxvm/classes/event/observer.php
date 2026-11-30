@@ -16,6 +16,8 @@
 
 namespace local_proxmoxvm\event;
 
+use local_proxmoxvm\cohort_access;
+use local_proxmoxvm\course_vm;
 use local_proxmoxvm\vm_manager;
 
 defined('MOODLE_INTERNAL') || die();
@@ -85,27 +87,74 @@ class observer {
         }
     }
 
-    // -- Helpers. -------------------------------------------------------------
+    // -- Course VMs. ----------------------------------------------------------
 
     /**
-     * IDs of cohorts configured to trigger provisioning.
+     * A user was enrolled, or their enrolment changed (e.g. reactivated):
+     * create their course VM if the course enables them.
      *
-     * @return int[]
+     * @param \core\event\base $event user_enrolment_created|user_enrolment_updated
      */
-    protected static function get_enabled_cohorts(): array {
-        $raw = (string) get_config('local_proxmoxvm', 'cohorts');
-        if ($raw === '') {
-            return [];
+    public static function user_enrolment_changed(\core\event\base $event): void {
+        try {
+            if (!empty($event->courseid) && !empty($event->relateduserid)) {
+                course_vm::sync_user((int) $event->courseid, (int) $event->relateduserid);
+            }
+        } catch (\Throwable $e) {
+            debugging('local_proxmoxvm user_enrolment_changed: ' . $e->getMessage(), DEBUG_DEVELOPER);
         }
-        return array_values(array_filter(array_map('intval', explode(',', $raw))));
     }
+
+    /**
+     * A role was assigned in a course (often right after the enrolment).
+     *
+     * @param \core\event\role_assigned $event
+     */
+    public static function role_assigned(\core\event\role_assigned $event): void {
+        try {
+            if ((int) $event->contextlevel === CONTEXT_COURSE && !empty($event->relateduserid)) {
+                course_vm::sync_user((int) $event->contextinstanceid, (int) $event->relateduserid);
+            }
+        } catch (\Throwable $e) {
+            debugging('local_proxmoxvm role_assigned: ' . $e->getMessage(), DEBUG_DEVELOPER);
+        }
+    }
+
+    /**
+     * A user was unenrolled: delete their course VM (unless still enrolled
+     * through another method).
+     *
+     * @param \core\event\user_enrolment_deleted $event
+     */
+    public static function user_enrolment_deleted(\core\event\user_enrolment_deleted $event): void {
+        try {
+            course_vm::user_unenrolled((int) $event->courseid, (int) $event->relateduserid);
+        } catch (\Throwable $e) {
+            debugging('local_proxmoxvm user_enrolment_deleted: ' . $e->getMessage(), DEBUG_DEVELOPER);
+        }
+    }
+
+    /**
+     * A course was deleted: delete its course VMs and settings.
+     *
+     * @param \core\event\course_deleted $event
+     */
+    public static function course_deleted(\core\event\course_deleted $event): void {
+        try {
+            course_vm::course_deleted((int) $event->objectid);
+        } catch (\Throwable $e) {
+            debugging('local_proxmoxvm course_deleted: ' . $e->getMessage(), DEBUG_DEVELOPER);
+        }
+    }
+
+    // -- Helpers. -------------------------------------------------------------
 
     /**
      * @param int $cohortid
      * @return bool
      */
     protected static function cohort_is_enabled(int $cohortid): bool {
-        return in_array($cohortid, self::get_enabled_cohorts(), true);
+        return cohort_access::is_cohort_enabled($cohortid);
     }
 
     /**
@@ -116,7 +165,7 @@ class observer {
      */
     protected static function user_in_any_enabled_cohort(int $userid): bool {
         global $DB;
-        $enabled = self::get_enabled_cohorts();
+        $enabled = cohort_access::get_enabled_cohorts();
         if (empty($enabled)) {
             return false;
         }

@@ -3,10 +3,11 @@
 Plugin Moodle (`local`) qui provisionne une machine virtuelle Proxmox par étudiant
 et lui en donne le contrôle. Développé pour **Moodle 5.2+** et **Proxmox VE 6.4+**.
 
-> État : **M1 + M2 + M3 complets** (v0.4.0). Provisionnement par cohorte (clone lié,
+> État : **M1 + M2 + M3 complets** (v0.6.0). Provisionnement par cohorte (clone lié,
 > nœud le moins chargé, async), espace utilisateur (icône navbar, statut/IP/SSH/mot de
 > passe, allumage/arrêt/redémarrage, snapshots, réinitialisation à l'état initial),
-> console noVNC intégrée, et mot de passe unique chiffré par VM.
+> console noVNC intégrée, mot de passe unique chiffré par VM, interrupteur d'accès par
+> cohorte, et **VM de cours** ouvertes pendant les heures de cours.
 
 ## Ce que fait le M1
 
@@ -197,6 +198,71 @@ nœuds »). Correctif : ajouter `Sys.Audit` au rôle et accorder le rôle **au j
   `local/proxmoxvm:manage`) : liste de toutes les VM, suppression, et création d'une VM
   **supplémentaire** pour un étudiant des cohortes de provisionnement.
 - Réglage **Nom d'utilisateur SSH** : affiche l'indication `ssh user@ip` sur la page.
+
+### Interrupteur d'accès par cohorte (v0.5.0)
+
+En tête de *Gérer les VM*, la section **Accès aux VM par cohorte** liste chaque cohorte de
+provisionnement (membres, VM allumées / total, état) avec un bouton **Bloquer l'accès** /
+**Rétablir l'accès**. Pratique pour éteindre les VM d'une classe en dehors des séances.
+
+- **Bloquer** (après confirmation) : les membres ne voient plus que le nom de leur VM et un
+  message d'accès fermé — plus d'IP, de mot de passe, de boutons, de snapshots ni de console
+  (`console.php` refuse d'émettre un ticket VNC). Toutes leurs VM (automatiques et
+  supplémentaires) sont éteintes en tâche de fond : arrêt ACPI, puis arrêt forcé par Proxmox
+  après 60 s.
+- **Pendant le blocage**, la tâche planifiée de synchronisation (toutes les 5 min) réarrête
+  toute VM qui se serait rallumée (reboot d'un nœud avec `onboot`, allumage depuis Proxmox).
+  Un étudiant ajouté à une cohorte bloquée reçoit sa VM, mais elle n'est pas démarrée.
+- **Rétablir** : l'accès revient immédiatement ; les VM restent éteintes, les étudiants les
+  rallument depuis leur page.
+- Un étudiant est bloqué dès qu'**une** de ses cohortes de provisionnement est bloquée.
+- Le blocage ne concerne que les VM **personnelles** (automatiques et supplémentaires) : les
+  VM de cours suivent l'interrupteur de leur cours (voir ci-dessous).
+- Comme les autres actions, l'extinction passe par le **cron Moodle** (tâches adhoc).
+
+### VM de cours (v0.6.0)
+
+Une **VM de cours** est une VM supplémentaire par élève, propre à un cours et distincte de sa
+VM personnelle : typiquement celle des **TP évalués**, ouverte seulement pendant les séances.
+Tout se règle dans le cours : menu **Plus → VM du cours** (`/local/proxmoxvm/course.php?id=…`,
+capability `local/proxmoxvm:managecourse`, enseignants éditeurs et gestionnaires par défaut).
+
+- **Qui reçoit une VM** : les inscrits actifs ayant `local/proxmoxvm:coursevm` dans le cours
+  (rôle étudiant par défaut ; pas les enseignants ni un admin inscrit comme enseignant). Les VM
+  sont créées à l'activation (**Activer les VM du cours**), puis à chaque inscription ;
+  supprimées à la désinscription, à la désactivation et à la suppression du cours. La tâche
+  de synchronisation (5 min) recrée les VM manquantes : supprimer la VM d'un élève depuis
+  *Gérer les VM* revient donc à la **recréer** à neuf.
+- **Règle d'accès** : la VM de cours est accessible si l'**interrupteur du cours est ouvert ET**,
+  quand le cours a des créneaux dans le plugin **Heures de cours** (`local_classhours`), si
+  l'élève est **dans un de ses créneaux** (créneaux de ses groupes, vacances du site,
+  ouvertures exceptionnelles et tolérance compris). L'interrupteur reste ouvert d'une séance à
+  l'autre jusqu'à ce que l'enseignant le ferme. Sans `local_classhours` ou sans créneau,
+  l'interrupteur seul décide. Pas de tiers-temps : l'accès se ferme à la fin du créneau + la
+  tolérance.
+- **Indépendante du blocage par cohorte** : une cohorte bloquée garde l'accès à ses VM de
+  cours ouvertes. On peut donc couper toutes les autres VM et laisser la VM du TP évalué.
+- **Automatismes** (tâche planifiée *Appliquer les règles d'accès aux VM*, **chaque minute**) :
+  quand l'accès s'ouvre (début de créneau, interrupteur ouvert), les VM de cours **démarrent** ;
+  quand il se ferme, elles sont **éteintes** (ACPI puis arrêt forcé après 60 s) et maintenues
+  éteintes. Les VM de cours ne démarrent pas au boot d'un nœud (`onboot=0`).
+- **Mode évaluation** (case à cocher, désactivé par défaut) : tant que la VM de cours d'un
+  élève est ouverte, **toutes ses autres VM** sont fermées et éteintes ; elles se rouvrent à la
+  fermeture de la VM de cours (éteintes, l'élève les rallume). Évite aussi de faire tourner
+  VM personnelle et VM de cours en même temps (RAM du cluster).
+- **Côté élève** : la VM de cours apparaît dans *Ma machine virtuelle* avec le nom du cours.
+  Fermée, elle n'affiche que son nom et la raison (« Prochaine ouverture : … ») ; ouverte, la
+  page indique l'heure d'extinction automatique.
+- **Gabarits** : par défaut, les gabarits globaux. Un administrateur (capability système
+  `local/proxmoxvm:manage`) peut saisir des gabarits propres au cours, au même format
+  `nœud|vmidgabarit|stockage` (pour une image de TP préparée). Ils ne valent que pour les VM
+  créées ensuite.
+- **Réinitialiser** une VM ou **toutes les VM** du cours les remet à leur snapshot `initial`
+  (avant un nouveau TP évalué). **Désactiver** supprime définitivement toutes les VM du cours.
+
+> ⚠️ **Cron chaque minute** obligatoire pour des démarrages/extinctions à l'heure. À
+> l'ouverture d'une séance, toute la classe démarre en même temps : prévoir la RAM (une VM
+> de cours par élève, en plus des VM personnelles allumées, sauf en mode évaluation).
 
 > Les restaurations de snapshot s'exécutent en **tâche de fond** (arrêt → restauration →
 > redémarrage) via le cron Moodle ; les autres actions sont immédiates.

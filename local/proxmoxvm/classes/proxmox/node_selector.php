@@ -46,7 +46,16 @@ class node_selector {
      * @return array Array of stdClass{node, templateid, storage, maxvms}.
      */
     public static function get_node_map(): array {
-        $raw = (string) get_config('local_proxmoxvm', 'nodemap');
+        return self::parse_node_map((string) get_config('local_proxmoxvm', 'nodemap'));
+    }
+
+    /**
+     * Parse node map lines (global setting, or a course's own templates).
+     *
+     * @param string $raw
+     * @return array Array of stdClass{node, templateid, storage, maxvms}.
+     */
+    public static function parse_node_map(string $raw): array {
         $map = [];
         foreach (preg_split('/\R/', $raw) as $line) {
             $line = trim($line);
@@ -71,10 +80,13 @@ class node_selector {
      * Pick the configured node with the most free RAM able to host the VM.
      *
      * @param int $memorymb RAM (MB) the new VM will need.
+     * @param array|null $map Node map to use (default: the global setting).
      * @return \stdClass|null {node, templateid, storage} or null if none fits.
      */
-    public function pick(int $memorymb) {
-        $map = self::get_node_map();
+    public function pick(int $memorymb, ?array $map = null) {
+        if ($map === null) {
+            $map = self::get_node_map();
+        }
         if (empty($map)) {
             return null;
         }

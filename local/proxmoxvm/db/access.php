@@ -62,4 +62,25 @@ $capabilities = [
             'manager'        => CAP_ALLOW,
         ],
     ],
+
+    // Manage the course VMs of a course: enable them, open/close access,
+    // evaluation mode, reset (teachers of the course).
+    'local/proxmoxvm:managecourse' => [
+        'riskbitmask'  => RISK_DATALOSS,
+        'captype'      => 'write',
+        'contextlevel' => CONTEXT_COURSE,
+        'archetypes'   => [
+            'editingteacher' => CAP_ALLOW,
+            'manager'        => CAP_ALLOW,
+        ],
+    ],
+
+    // Receive a course VM when the course enables them (students).
+    'local/proxmoxvm:coursevm' => [
+        'captype'      => 'read',
+        'contextlevel' => CONTEXT_COURSE,
+        'archetypes'   => [
+            'student' => CAP_ALLOW,
+        ],
+    ],
 ];

@@ -44,6 +44,12 @@ if (!$record) {
 if (!get_config('local_proxmoxvm', 'enableconsole')) {
     throw new moodle_exception('errorconsoledisabled', 'local_proxmoxvm');
 }
+// Access closed (cohort blocked, course VM outside its session, evaluation in
+// progress elsewhere): no VNC ticket is minted.
+$access = new \local_proxmoxvm\vm_access();
+if (!$access->is_open($record)) {
+    throw new moodle_exception('accessclosed_error', 'local_proxmoxvm', '', $access->message($record));
+}
 
 $PAGE->set_url(new moodle_url('/local/proxmoxvm/console.php', ['id' => $recordid]));
 $PAGE->set_context($context);

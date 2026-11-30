@@ -25,6 +25,41 @@
 defined('MOODLE_INTERNAL') || die();
 
 /**
+ * Add "Course VMs" to the course navigation (More menu): the course VM page
+ * for teachers, the VM dashboard for students who have a VM in this course.
+ *
+ * @param navigation_node $navigation Course administration node.
+ * @param stdClass $course
+ * @param context_course $context
+ */
+function local_proxmoxvm_extend_navigation_course($navigation, $course, $context): void {
+    global $USER, $DB;
+
+    if (during_initial_install() || empty($course->id) || $course->id == SITEID || !isloggedin() || isguestuser()) {
+        return;
+    }
+
+    try {
+        if (has_capability('local/proxmoxvm:managecourse', $context)) {
+            $url = new moodle_url('/local/proxmoxvm/course.php', ['id' => $course->id]);
+        } else if (\local_proxmoxvm\course_vm::get_user_vm((int) $course->id, (int) $USER->id)
+                && $DB->record_exists('local_proxmoxvm_course', ['courseid' => $course->id, 'enabled' => 1])) {
+            $url = new moodle_url('/local/proxmoxvm/index.php');
+        } else {
+            return;
+        }
+    } catch (\Throwable $e) {
+        // Plugin being installed or upgraded: no navigation entry.
+        return;
+    }
+
+    $label = get_string('coursevms', 'local_proxmoxvm');
+    $node = navigation_node::create($label, $url, navigation_node::NODETYPE_LEAF,
+        null, 'local_proxmoxvm_coursevms', new pix_icon('i/settings', ''));
+    $navigation->add_node($node);
+}
+
+/**
  * Inject an icon in the top navbar linking to the VM dashboard.
  *
  * Shown to logged-in users who own a VM, and to teachers/managers.

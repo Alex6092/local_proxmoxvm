@@ -6,8 +6,8 @@ allumage / arrêt / redémarrage, snapshots, réinitialisation, et **console noV
 
 Développé pour **Moodle 5.2+** (arborescence `public/`) et **Proxmox VE 6.4+**.
 
-> État : **fonctionnel** (v0.4.0) — provisionnement, espace utilisateur, espace enseignant,
-> console et mot de passe par VM sont en place.
+> État : **fonctionnel** (v0.6.0) — provisionnement, espace utilisateur, espace enseignant,
+> console, mot de passe par VM et VM de cours sont en place.
 
 ## Fonctionnalités
 
@@ -20,7 +20,14 @@ Développé pour **Moodle 5.2+** (arborescence `public/`) et **Proxmox VE 6.4+**
   snapshot initial protégé.
 - **Console noVNC intégrée** sans exposer Proxmox : le navigateur ne parle qu'à Moodle, qui
   relaie le websocket VNC en interne, avec **isolation stricte par VM**.
-- **Espace enseignant** : liste de toutes les VM, suppression, création de VM supplémentaires.
+- **Espace enseignant** : liste de toutes les VM, suppression, création de VM supplémentaires,
+  et **interrupteur d'accès par cohorte** : bloquer une classe coupe son accès aux VM depuis
+  Moodle et éteint ses VM (maintenues éteintes) ; rétablir l'accès rend la main aux étudiants.
+- **VM de cours** (TP évalués) : une VM de plus par élève, propre à un cours, accessible
+  seulement quand l'enseignant ouvre l'accès **et** pendant les heures de cours
+  (`local_classhours`, optionnel). Démarrage et extinction automatiques en début et fin de
+  créneau, indépendante du blocage par cohorte, **mode évaluation** qui ferme les autres VM
+  de l'élève pendant la séance, gabarit propre au cours, réinitialisation de toute la classe.
 - **Cluster plein** → mise en file d'attente + notification Moodle aux enseignants.
 
 ## Prérequis
@@ -50,8 +57,9 @@ réglages, reverse proxy pour la console, mot de passe par VM, dépannage) :
 
 | Couche | Rôle |
 |---|---|
-| Observateurs d'événements | cohorte ↔ VM → mettent en file des tâches adhoc |
-| Tâches adhoc / cron | clone lié, configuration, suppression, réconciliation statut/IP |
+| Observateurs d'événements | cohorte ↔ VM, inscriptions au cours ↔ VM de cours → mettent en file des tâches adhoc |
+| Règles d'accès | interrupteurs (cohorte, cours), heures de cours, mode évaluation (`vm_access`) |
+| Tâches adhoc / cron | clone lié, configuration, suppression, réconciliation statut/IP, ouverture/fermeture chaque minute |
 | Client REST | dialogue avec l'API Proxmox (authentification par jeton) |
 | Pages Moodle | tableau de bord étudiant, page enseignant, console, diagnostic |
 | Reverse proxy | relaie le websocket VNC (jeton injecté, Proxmox jamais exposé) |
@@ -74,7 +82,7 @@ local/proxmoxvm/          # le plugin Moodle
 ├── templates/            # tableau de bord (Mustache)
 ├── thirdparty/novnc/     # client noVNC (à déposer — voir le README du plugin)
 ├── cli/diagnose.php      # diagnostic en ligne de commande
-├── index.php manage.php console.php diagnose.php   # pages
+├── index.php manage.php course.php console.php diagnose.php   # pages
 ├── settings.php version.php lib.php                # plomberie Moodle
 └── README.md             # guide de déploiement détaillé
 ```

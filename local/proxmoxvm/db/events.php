@@ -18,7 +18,8 @@
  * Event observers.
  *
  * Provisioning is triggered by cohort membership; deletion by cohort
- * removal and, as a safety net, by user deletion.
+ * removal and, as a safety net, by user deletion. Course VMs follow the
+ * enrolments of the courses that enable them.
  *
  * @package    local_proxmoxvm
  * @copyright  2026 Alexandre Gremont
@@ -39,5 +40,27 @@ $observers = [
     [
         'eventname' => '\core\event\user_deleted',
         'callback'  => '\local_proxmoxvm\event\observer::user_deleted',
+    ],
+
+    // Course VMs follow the enrolments of the courses that enable them.
+    [
+        'eventname' => '\core\event\user_enrolment_created',
+        'callback'  => '\local_proxmoxvm\event\observer::user_enrolment_changed',
+    ],
+    [
+        'eventname' => '\core\event\user_enrolment_updated',
+        'callback'  => '\local_proxmoxvm\event\observer::user_enrolment_changed',
+    ],
+    [
+        'eventname' => '\core\event\role_assigned',
+        'callback'  => '\local_proxmoxvm\event\observer::role_assigned',
+    ],
+    [
+        'eventname' => '\core\event\user_enrolment_deleted',
+        'callback'  => '\local_proxmoxvm\event\observer::user_enrolment_deleted',
+    ],
+    [
+        'eventname' => '\core\event\course_deleted',
+        'callback'  => '\local_proxmoxvm\event\observer::course_deleted',
     ],
 ];

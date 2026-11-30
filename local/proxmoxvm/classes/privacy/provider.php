@@ -51,6 +51,7 @@ class provider implements
             'node'        => 'privacy:metadata:local_proxmoxvm:node',
             'ipaddress'   => 'privacy:metadata:local_proxmoxvm:ipaddress',
             'cipassword'  => 'privacy:metadata:local_proxmoxvm:cipassword',
+            'courseid'    => 'privacy:metadata:local_proxmoxvm:courseid',
             'timecreated' => 'privacy:metadata:local_proxmoxvm:timecreated',
         ], 'privacy:metadata:local_proxmoxvm');
 
@@ -107,6 +108,7 @@ class provider implements
                 'status'      => $record->status,
                 'ipaddress'   => $record->ipaddress,
                 'origin'      => $record->origin,
+                'courseid'    => $record->courseid,
                 'timecreated' => $record->timecreated ? userdate($record->timecreated) : '',
             ];
         }

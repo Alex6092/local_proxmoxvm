@@ -34,4 +34,14 @@ $tasks = [
         'month'     => '*',
         'dayofweek' => '*',
     ],
+    [
+        // Course VM access follows the class hours: start/stop on time.
+        'classname' => '\local_proxmoxvm\task\access_sync',
+        'blocking'  => 0,
+        'minute'    => '*',
+        'hour'      => '*',
+        'day'       => '*',
+        'month'     => '*',
+        'dayofweek' => '*',
+    ],
 ];

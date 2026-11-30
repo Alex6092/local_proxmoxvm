@@ -20,6 +20,9 @@ use local_proxmoxvm\proxmox\client;
 use local_proxmoxvm\proxmox\node_selector;
 use local_proxmoxvm\task\provision_vm;
 use local_proxmoxvm\task\deprovision_vm;
+use local_proxmoxvm\task\poweroff_vm;
+use local_proxmoxvm\task\poweron_vm;
+use local_proxmoxvm\task\snapshot_rollback;
 
 defined('MOODLE_INTERNAL') || die();
 
@@ -45,6 +48,7 @@ class vm_manager {
     /** VM origins. */
     const ORIGIN_AUTO = 'auto';
     const ORIGIN_MANUAL = 'manual';
+    const ORIGIN_COURSE = 'course';
 
     /** @var string DB table. */
     const TABLE = 'local_proxmoxvm';
@@ -55,14 +59,14 @@ class vm_manager {
     // -- Queries. -------------------------------------------------------------
 
     /**
-     * All VM records owned by a user.
+     * All VM records owned by a user: personal VMs first, then course VMs.
      *
      * @param int $userid
      * @return array
      */
     public static function get_user_vms(int $userid): array {
         global $DB;
-        return $DB->get_records(self::TABLE, ['userid' => $userid], 'timecreated ASC');
+        return $DB->get_records(self::TABLE, ['userid' => $userid], 'courseid ASC, timecreated ASC');
     }
 
     /**
@@ -96,19 +100,33 @@ class vm_manager {
      * @param int $userid
      * @param string $origin
      * @param int|null $createdby
+     * @param int $courseid Course of a course VM (origin course), 0 otherwise.
      * @return int|null New record id, or null if skipped (already provisioned).
      */
-    public static function request_provision(int $userid, string $origin = self::ORIGIN_AUTO, ?int $createdby = null) {
+    public static function request_provision(int $userid, string $origin = self::ORIGIN_AUTO, ?int $createdby = null,
+            int $courseid = 0) {
         global $DB;
 
         // One automatic VM per user maximum (a teacher may add manual extras).
         if ($origin === self::ORIGIN_AUTO && self::get_user_auto_vm($userid)) {
             return null;
         }
+        // One course VM per user and course.
+        if ($origin === self::ORIGIN_COURSE) {
+            if ($courseid <= 0) {
+                throw new \coding_exception('A course VM needs a course id.');
+            }
+            if (course_vm::get_user_vm($courseid, $userid)) {
+                return null;
+            }
+        } else {
+            $courseid = 0;
+        }
 
         $now = time();
         $record = (object) [
             'userid'         => $userid,
+            'courseid'       => $courseid,
             'origin'         => $origin,
             'createdby'      => $createdby,
             'provisionstate' => self::STATE_PENDING,
@@ -145,8 +163,10 @@ class vm_manager {
         try {
             // Step 1: clone (only if not already cloned).
             if (empty($record->vmid)) {
+                // A course may use its own templates (a lab image).
+                $map = !empty($record->courseid) ? course_vm::get_node_map((int) $record->courseid) : null;
                 $selector = new node_selector($client);
-                $choice = $selector->pick($memory);
+                $choice = $selector->pick($memory, $map);
                 if (!$choice) {
                     self::notify_cluster_full();
                     throw new \moodle_exception('errornocapacity', 'local_proxmoxvm');
@@ -157,7 +177,7 @@ class vm_manager {
                 // /cluster/nextid is not atomic. The VMID is written to the record
                 // ONLY after a successful clone, so a failed clone can never make a
                 // retry "adopt" another user's VM.
-                $name = self::build_vm_name($record->userid);
+                $name = self::build_vm_name((int) $record->userid, (int) ($record->courseid ?? 0));
                 $lockfactory = \core\lock\lock_config::get_lock_factory('local_proxmoxvm');
                 $lock = $lockfactory->get_lock('provision', 120, 600);
                 if (!$lock) {
@@ -182,10 +202,11 @@ class vm_manager {
             }
 
             // Step 2: configure resources and ensure the guest agent is on.
+            // Course VMs only run during sessions: no start on node boot.
             $config = [
                 'cores'  => $cores,
                 'memory' => $memory,
-                'onboot' => 1,
+                'onboot' => empty($record->courseid) ? 1 : 0,
                 'agent'  => 1,
             ];
 
@@ -202,8 +223,12 @@ class vm_manager {
             // while stopped, before first boot, so rollback is a clean reset).
             self::ensure_initial_snapshot($client, $record);
 
-            // Step 3: autostart.
-            if (get_config('local_proxmoxvm', 'autostart')) {
+            // Step 3: autostart, only if the VM is open to its owner right now
+            // (cohort not blocked; course VM: switch on and in class hours).
+            // Otherwise it is created but left stopped until access opens.
+            $isopen = (new vm_access())->is_open($record);
+            $record->accessopen = (int) $isopen;
+            if (get_config('local_proxmoxvm', 'autostart') && $isopen) {
                 $status = $client->vm_current_status($record->node, (int) $record->vmid);
                 if (($status['status'] ?? '') !== 'running') {
                     $upid = $client->start_vm($record->node, (int) $record->vmid);
@@ -311,7 +336,7 @@ class vm_manager {
         $DB->delete_records(self::TABLE, ['id' => $record->id]);
     }
 
-    // -- Control (used by the UI in M2). --------------------------------------
+    // -- Control (used by the UI, and by the access rules). -------------------
 
     /**
      * Power action on a VM record.
@@ -334,6 +359,118 @@ class vm_manager {
             default:
                 throw new \coding_exception('Unknown power action: ' . $action);
         }
+    }
+
+    /**
+     * Queue a power-off of a VM whose access is closed. Duplicate requests for
+     * the same record are merged by the task manager.
+     *
+     * @param int $recordid
+     */
+    public static function request_poweroff(int $recordid): void {
+        $task = new poweroff_vm();
+        $task->set_custom_data(['recordid' => $recordid]);
+        \core\task\manager::queue_adhoc_task($task, true);
+    }
+
+    /**
+     * Power off a VM whose access is closed: graceful ACPI shutdown, hard stop
+     * by Proxmox after a timeout, and a final hard stop as a fallback. Does
+     * nothing if access was reopened in the meantime.
+     *
+     * @param int $recordid
+     * @throws \Throwable Rethrows so the adhoc task is retried.
+     */
+    public static function do_poweroff(int $recordid): void {
+        global $DB;
+
+        $record = $DB->get_record(self::TABLE, ['id' => $recordid]);
+        if (!$record || $record->provisionstate !== self::STATE_READY
+                || empty($record->vmid) || empty($record->node)) {
+            return;
+        }
+        if ((new vm_access())->is_open($record)) {
+            return;
+        }
+
+        $client = new client();
+        $node = $record->node;
+        $vmid = (int) $record->vmid;
+
+        $status = $client->vm_current_status($node, $vmid);
+        if (($status['status'] ?? '') === 'running') {
+            try {
+                $upid = $client->shutdown_vm($node, $vmid, ['timeout' => 60, 'forceStop' => 1]);
+                $client->wait_for_task($node, $upid, 120);
+            } catch (\Throwable $e) {
+                // Guest did not cooperate: pull the plug if it is still running.
+                $status = $client->vm_current_status($node, $vmid);
+                if (($status['status'] ?? '') === 'running') {
+                    $upid = $client->stop_vm($node, $vmid);
+                    $client->wait_for_task($node, $upid, 60);
+                }
+            }
+        }
+
+        $record->status = 'stopped';
+        $record->statuschecked = time();
+        $record->timemodified = time();
+        $DB->update_record(self::TABLE, $record);
+    }
+
+    /**
+     * Queue a start of a course VM whose access just opened.
+     *
+     * @param int $recordid
+     */
+    public static function request_poweron(int $recordid): void {
+        $task = new poweron_vm();
+        $task->set_custom_data(['recordid' => $recordid]);
+        \core\task\manager::queue_adhoc_task($task, true);
+    }
+
+    /**
+     * Start a VM whose access is open (beginning of a session). Does nothing
+     * if access closed again in the meantime.
+     *
+     * @param int $recordid
+     * @throws \Throwable Rethrows so the adhoc task is retried.
+     */
+    public static function do_poweron(int $recordid): void {
+        global $DB;
+
+        $record = $DB->get_record(self::TABLE, ['id' => $recordid]);
+        if (!$record || $record->provisionstate !== self::STATE_READY
+                || empty($record->vmid) || empty($record->node)) {
+            return;
+        }
+        if (!(new vm_access())->is_open($record)) {
+            return;
+        }
+
+        $client = new client();
+        $status = $client->vm_current_status($record->node, (int) $record->vmid);
+        if (($status['status'] ?? '') !== 'running') {
+            $upid = $client->start_vm($record->node, (int) $record->vmid);
+            $client->wait_for_task($record->node, $upid, 60);
+        }
+
+        $record->status = 'running';
+        $record->statuschecked = time();
+        $record->timemodified = time();
+        $DB->update_record(self::TABLE, $record);
+    }
+
+    /**
+     * Queue a snapshot rollback (stop, restore, restart if it was running).
+     *
+     * @param int $recordid
+     * @param string $snapname
+     */
+    public static function request_rollback(int $recordid, string $snapname): void {
+        $task = new snapshot_rollback();
+        $task->set_custom_data(['recordid' => $recordid, 'snapname' => $snapname]);
+        \core\task\manager::queue_adhoc_task($task);
     }
 
     /**
@@ -398,7 +535,7 @@ class vm_manager {
 
     /**
      * Roll back to a snapshot. Stops the VM if needed, then restores its prior
-     * running state.
+     * running state (only while its access is open).
      *
      * @param \stdClass $record
      * @param string $name
@@ -414,7 +551,7 @@ class vm_manager {
         }
         $upid = $client->rollback_snapshot($record->node, (int) $record->vmid, $name);
         $client->wait_for_task($record->node, $upid, 300);
-        if ($wasrunning) {
+        if ($wasrunning && (new vm_access())->is_open($record)) {
             $upid = $client->start_vm($record->node, (int) $record->vmid);
             $client->wait_for_task($record->node, $upid, 60);
         }
@@ -577,18 +714,39 @@ class vm_manager {
     }
 
     /**
-     * Build a DNS-friendly, traceable VM name for a user.
+     * Build a DNS-friendly, traceable VM name for a user (and course).
+     *
+     * Personal VM: moodle-<userid>-<username>. Course VM: the course short
+     * name is appended (moodle-<userid>-<username>-<shortname>).
      *
      * @param int $userid
+     * @param int $courseid 0 for a personal VM.
      * @return string
      */
-    protected static function build_vm_name(int $userid): string {
+    protected static function build_vm_name(int $userid, int $courseid = 0): string {
         global $DB;
         $username = (string) $DB->get_field('user', 'username', ['id' => $userid]);
-        $clean = preg_replace('/[^a-z0-9]+/', '-', strtolower($username));
-        $clean = trim($clean, '-');
+        $clean = self::dns_label($username);
         $name = 'moodle-' . $userid . ($clean !== '' ? '-' . $clean : '');
-        return substr($name, 0, 63);
+        if ($courseid <= 0) {
+            return substr($name, 0, 63);
+        }
+
+        $shortname = trim(substr(self::dns_label(
+            (string) $DB->get_field('course', 'shortname', ['id' => $courseid])), 0, 24), '-');
+        $suffix = '-' . ($shortname !== '' ? $shortname : 'c' . $courseid);
+        return rtrim(substr($name, 0, 63 - strlen($suffix)), '-') . $suffix;
+    }
+
+    /**
+     * Lower-case DNS label characters only (a-z, 0-9, -).
+     *
+     * @param string $text
+     * @return string
+     */
+    protected static function dns_label(string $text): string {
+        $text = strtolower(\core_text::specialtoascii($text));
+        return trim((string) preg_replace('/[^a-z0-9]+/', '-', $text), '-');
     }
 
     /**

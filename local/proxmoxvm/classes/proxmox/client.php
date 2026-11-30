@@ -199,9 +199,17 @@ class client {
         return $this->call('POST', "/nodes/{$node}/qemu/{$vmid}/status/start");
     }
 
-    /** Graceful ACPI shutdown (uses guest agent when available). */
-    public function shutdown_vm(string $node, int $vmid) {
-        return $this->call('POST', "/nodes/{$node}/qemu/{$vmid}/status/shutdown");
+    /**
+     * Graceful ACPI shutdown (uses guest agent when available).
+     *
+     * @param string $node
+     * @param int $vmid
+     * @param array $params Optional Proxmox parameters, e.g. ['timeout' => 60, 'forceStop' => 1]
+     *                      to hard-stop the VM if the guest has not shut down in time.
+     * @return string|null UPID.
+     */
+    public function shutdown_vm(string $node, int $vmid, array $params = []) {
+        return $this->call('POST', "/nodes/{$node}/qemu/{$vmid}/status/shutdown", $params);
     }
 
     /** Hard stop (pulls the plug). */

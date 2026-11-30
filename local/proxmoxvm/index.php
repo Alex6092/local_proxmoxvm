@@ -24,6 +24,7 @@
 
 require(__DIR__ . '/../../config.php');
 
+use local_proxmoxvm\vm_access;
 use local_proxmoxvm\vm_manager;
 
 require_login();
@@ -42,12 +43,19 @@ $action = optional_param('action', '', PARAM_ALPHANUMEXT);
 $recordid = optional_param('id', 0, PARAM_INT);
 $confirm = optional_param('confirm', 0, PARAM_BOOL);
 
+// Access is decided per VM: cohort switch for personal VMs, course switch and
+// class hours for course VMs, evaluation mode (see vm_access).
+$access = new vm_access();
+
 if ($action && confirm_sesskey()) {
     require_capability('local/proxmoxvm:control', $context);
 
     $record = vm_manager::get_owned_record($recordid, $USER->id);
     if (!$record) {
         throw new moodle_exception('recordnotfound', 'local_proxmoxvm');
+    }
+    if (!$access->is_open($record)) {
+        redirect($indexurl, $access->message($record), null, \core\output\notification::NOTIFY_ERROR);
     }
 
     // Destructive actions get a confirmation step first.
@@ -102,9 +110,7 @@ if ($action && confirm_sesskey()) {
                 $snapname = ($action === 'reset')
                     ? vm_manager::SNAPSHOT_INITIAL
                     : required_param('snapname', PARAM_TEXT);
-                $task = new \local_proxmoxvm\task\snapshot_rollback();
-                $task->set_custom_data(['recordid' => $record->id, 'snapname' => $snapname]);
-                \core\task\manager::queue_adhoc_task($task);
+                vm_manager::request_rollback((int) $record->id, $snapname);
                 redirect($indexurl,
                     get_string($action === 'reset' ? 'resetqueued' : 'rollbackqueued', 'local_proxmoxvm'),
                     null, \core\output\notification::NOTIFY_SUCCESS);
@@ -125,8 +131,38 @@ $sshuser = trim((string) get_config('local_proxmoxvm', 'sshuser'));
 $snapquota = (int) get_config('local_proxmoxvm', 'snapshotquota');
 $consoleenabled = (bool) get_config('local_proxmoxvm', 'enableconsole');
 
+// Course of each course VM, for its label.
+$courses = [];
+$courseids = array_filter(array_unique(array_map(function($vm) {
+    return (int) $vm->courseid;
+}, $vms)));
+if ($courseids) {
+    $courses = $DB->get_records_list('course', 'id', $courseids, '', 'id, fullname');
+}
+
 $vmcontext = [];
 foreach ($vms as $vm) {
+    $course = $courses[$vm->courseid] ?? null;
+    $coursefields = [
+        'iscoursevm' => (bool) $course,
+        'coursename' => $course ? format_string($course->fullname, true,
+            ['context' => context_course::instance($course->id)]) : '',
+        'courseurl' => $course ? (new moodle_url('/course/view.php', ['id' => $course->id]))->out(false) : '',
+    ];
+
+    if (!$access->is_open($vm)) {
+        // Access closed: show only the VM name and the reason, no Proxmox call.
+        $vmcontext[] = (object) ($coursefields + [
+            'id' => $vm->id,
+            'name' => $vm->name ?: get_string('mymachine', 'local_proxmoxvm'),
+            'isblocked' => true,
+            'blockedmessage' => $access->message($vm),
+            'badgeclass' => 'badge bg-danger',
+            'statuslabel' => get_string('accessclosed', 'local_proxmoxvm'),
+        ]);
+        continue;
+    }
+
     if ($vm->provisionstate === vm_manager::STATE_READY) {
         vm_manager::refresh_status($vm);
     }
@@ -154,8 +190,10 @@ foreach ($vms as $vm) {
     $ip = (string) ($vm->ipaddress ?? '');
     $password = vm_manager::get_password($vm);
 
-    $vmcontext[] = (object) [
+    $vmcontext[] = (object) ($coursefields + [
         'id' => $vm->id,
+        'isblocked' => false,
+        'accessnote' => $access->message($vm),
         'vmid' => $vm->vmid,
         'name' => $vm->name,
         'node' => $vm->node,
@@ -180,7 +218,7 @@ foreach ($vms as $vm) {
         'canreset' => $canreset,
         'canconsole' => $consoleenabled && $isrunning,
         'consoleurl' => (new moodle_url('/local/proxmoxvm/console.php', ['id' => $vm->id]))->out(false),
-    ];
+    ]);
 }
 
 $templatecontext = (object) [

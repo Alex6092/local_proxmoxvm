@@ -15,7 +15,8 @@
 // along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
 
 /**
- * Teacher/manager page: list all VMs and create extra VMs for students.
+ * Teacher/manager page: open/close VM access per cohort, list all VMs and
+ * create extra VMs for students.
  *
  * @package    local_proxmoxvm
  * @copyright  2026 Alexandre Gremont
@@ -24,6 +25,8 @@
 
 require(__DIR__ . '/../../config.php');
 
+use local_proxmoxvm\cohort_access;
+use local_proxmoxvm\vm_access;
 use local_proxmoxvm\vm_manager;
 
 require_login();
@@ -73,14 +76,103 @@ if ($action === 'delete' && confirm_sesskey()) {
         \core\output\notification::NOTIFY_SUCCESS);
 }
 
+if (($action === 'blockcohort' || $action === 'unblockcohort') && confirm_sesskey()) {
+    $cohortid = required_param('cohortid', PARAM_INT);
+    $cohort = $DB->get_record('cohort', ['id' => $cohortid], 'id, name', MUST_EXIST);
+    if (!cohort_access::is_cohort_enabled($cohortid)) {
+        redirect($manageurl, get_string('error'), null, \core\output\notification::NOTIFY_ERROR);
+    }
+
+    if ($action === 'unblockcohort') {
+        cohort_access::set_blocked($cohortid, false);
+        redirect($manageurl, get_string('cohortunblocked', 'local_proxmoxvm', format_string($cohort->name)),
+            null, \core\output\notification::NOTIFY_SUCCESS);
+    }
+
+    // Blocking stops VMs: confirm first.
+    if (!optional_param('confirm', 0, PARAM_BOOL)) {
+        $overview = cohort_access::get_overview();
+        $continue = new moodle_url($manageurl, [
+            'action' => 'blockcohort', 'cohortid' => $cohortid, 'confirm' => 1, 'sesskey' => sesskey(),
+        ]);
+        echo $OUTPUT->header();
+        echo $OUTPUT->confirm(get_string('confirmblockcohort', 'local_proxmoxvm', (object) [
+                'name' => format_string($cohort->name),
+                'running' => isset($overview[$cohortid]) ? (int) $overview[$cohortid]->running : 0,
+            ]), $continue, $manageurl);
+        echo $OUTPUT->footer();
+        exit;
+    }
+
+    cohort_access::set_blocked($cohortid, true);
+    redirect($manageurl, get_string('cohortblocked', 'local_proxmoxvm', format_string($cohort->name)),
+        null, \core\output\notification::NOTIFY_SUCCESS);
+}
+
 echo $OUTPUT->header();
+
+// -- VM access per cohort. ----------------------------------------------------
+
+echo $OUTPUT->heading(get_string('cohortaccess', 'local_proxmoxvm'), 3);
+echo html_writer::div(get_string('cohortaccess_desc', 'local_proxmoxvm'), 'text-muted mb-2');
+
+$cohortoverview = cohort_access::get_overview();
+if (!$cohortoverview) {
+    echo html_writer::div(get_string('nocohortsenabled', 'local_proxmoxvm'), 'alert alert-info');
+} else {
+    $table = new html_table();
+    $table->head = [
+        get_string('col_cohort', 'local_proxmoxvm'),
+        get_string('col_members', 'local_proxmoxvm'),
+        get_string('col_vms', 'local_proxmoxvm'),
+        get_string('col_access', 'local_proxmoxvm'),
+        get_string('col_actions', 'local_proxmoxvm'),
+    ];
+    foreach ($cohortoverview as $c) {
+        $isblocked = !empty($c->blocked);
+        $label = format_string($c->name);
+        if ($c->idnumber !== '' && $c->idnumber !== null) {
+            $label .= ' ' . html_writer::span('[' . s($c->idnumber) . ']', 'text-muted');
+        }
+        if ($isblocked) {
+            $badge = html_writer::span(get_string('accessblocked', 'local_proxmoxvm'), 'badge bg-danger');
+            if (!empty($c->timemodified)) {
+                $badge .= ' ' . html_writer::span(get_string('accessblockedsince', 'local_proxmoxvm',
+                    userdate($c->timemodified, get_string('strftimedatetimeshort', 'langconfig'))),
+                    'small text-muted');
+            }
+        } else {
+            $badge = html_writer::span(get_string('accessopen', 'local_proxmoxvm'), 'badge bg-success');
+        }
+
+        $form = html_writer::start_tag('form',
+            ['method' => 'post', 'action' => $manageurl->out(false), 'class' => 'd-inline']);
+        $form .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
+        $form .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'cohortid', 'value' => $c->id]);
+        $form .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'action',
+            'value' => $isblocked ? 'unblockcohort' : 'blockcohort']);
+        $form .= html_writer::tag('button',
+            get_string($isblocked ? 'unblockaccess' : 'blockaccess', 'local_proxmoxvm'),
+            ['type' => 'submit', 'class' => $isblocked ? 'btn btn-sm btn-success' : 'btn btn-sm btn-outline-danger']);
+        $form .= html_writer::end_tag('form');
+
+        $table->data[] = [
+            $label,
+            (int) $c->members,
+            get_string('vmsrunning', 'local_proxmoxvm',
+                (object) ['running' => (int) $c->running, 'total' => (int) $c->vms]),
+            $badge,
+            $form,
+        ];
+    }
+    echo html_writer::table($table);
+}
 
 // -- Create an extra VM for a student. ----------------------------------------
 
 echo $OUTPUT->heading(get_string('createextravm', 'local_proxmoxvm'), 3);
 
-$enabled = array_values(array_filter(array_map('intval',
-    explode(',', (string) get_config('local_proxmoxvm', 'cohorts')))));
+$enabled = cohort_access::get_enabled_cohorts();
 $useroptions = [];
 if ($enabled) {
     list($insql, $params) = $DB->get_in_or_equal($enabled);
@@ -126,16 +218,35 @@ if (!$records) {
         get_string('field_ip', 'local_proxmoxvm'),
         get_string('col_actions', 'local_proxmoxvm'),
     ];
+    $access = new vm_access();
+    $courseids = array_filter(array_unique(array_map(function($r) {
+        return (int) $r->courseid;
+    }, $records)));
+    $courses = $courseids ? $DB->get_records_list('course', 'id', $courseids, '', 'id, shortname') : [];
     foreach ($records as $r) {
         $vmuser = $DB->get_record('user', ['id' => $r->userid]);
+        $state = get_string('state_' . $r->provisionstate, 'local_proxmoxvm');
+        $reason = $access->reason($r);
+        if ($reason !== '') {
+            $state .= ' ' . html_writer::span(get_string('accessreason_' . $reason, 'local_proxmoxvm'),
+                $reason === vm_access::REASON_COHORT ? 'badge bg-danger' : 'badge bg-secondary');
+        }
+        $origin = get_string('origin_' . $r->origin, 'local_proxmoxvm');
+        if (!empty($r->courseid)) {
+            $course = $courses[$r->courseid] ?? null;
+            $origin .= ' : ' . ($course
+                ? html_writer::link(new moodle_url('/local/proxmoxvm/course.php', ['id' => $course->id]),
+                    format_string($course->shortname))
+                : '#' . $r->courseid);
+        }
         $deleteurl = new moodle_url($manageurl,
             ['action' => 'delete', 'id' => $r->id, 'sesskey' => sesskey()]);
         $table->data[] = [
             $vmuser ? fullname($vmuser) : '#' . $r->userid,
             $r->vmid ?: '—',
             $r->node ?: '—',
-            get_string('origin_' . $r->origin, 'local_proxmoxvm'),
-            get_string('state_' . $r->provisionstate, 'local_proxmoxvm'),
+            $origin,
+            $state,
             $r->ipaddress ?: '—',
             html_writer::link($deleteurl, get_string('deletevm', 'local_proxmoxvm'),
                 ['class' => 'btn btn-sm btn-outline-danger']),

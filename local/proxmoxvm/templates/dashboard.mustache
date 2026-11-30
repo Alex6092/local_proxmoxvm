@@ -7,7 +7,8 @@
 
     Context variables required for this template:
     * hasvm boolean
-    * vms array of VM objects
+    * vms array of VM objects (isblocked = access closed: name + blockedmessage only;
+      iscoursevm/coursename/courseurl for course VMs; accessnote = closing time)
     * sesskey string
     * actionurl string
     * canmanage boolean
@@ -31,6 +32,23 @@
                     <span>{{name}}</span>
                     <span class="{{badgeclass}}">{{statuslabel}}</span>
                 </h3>
+
+                {{#iscoursevm}}
+                    <p class="text-muted mb-2">
+                        {{#str}}coursevmof, local_proxmoxvm{{/str}}
+                        <a href="{{courseurl}}">{{coursename}}</a>
+                    </p>
+                {{/iscoursevm}}
+
+                {{#isblocked}}
+                    <div class="alert alert-warning mb-0">{{blockedmessage}}</div>
+                {{/isblocked}}
+
+                {{^isblocked}}
+                    {{#accessnote}}
+                        <div class="alert alert-info">{{accessnote}}</div>
+                    {{/accessnote}}
+                {{/isblocked}}
 
                 {{#ispending}}
                     <div class="alert alert-warning">{{#str}}vmpending, local_proxmoxvm{{/str}}</div>
