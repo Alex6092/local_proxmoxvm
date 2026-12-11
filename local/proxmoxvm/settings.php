@@ -167,5 +167,26 @@ if ($hassiteconfig) {
             '/pvews',
             PARAM_RAW_TRIMMED
         ));
+
+        // -- Lab verification. ------------------------------------------------
+        $settings->add(new admin_setting_heading(
+            'local_proxmoxvm/hdr_verify',
+            get_string('settings_verify', 'local_proxmoxvm'),
+            get_string('settings_verify_desc', 'local_proxmoxvm')
+        ));
+        $settings->add(new admin_setting_configtext(
+            'local_proxmoxvm/maxwake',
+            get_string('maxwake', 'local_proxmoxvm'),
+            get_string('maxwake_desc', 'local_proxmoxvm'),
+            '4',
+            PARAM_INT
+        ));
+        $settings->add(new admin_setting_configtext(
+            'local_proxmoxvm/traceretentiondays',
+            get_string('traceretentiondays', 'local_proxmoxvm'),
+            get_string('traceretentiondays_desc', 'local_proxmoxvm'),
+            '365',
+            PARAM_INT
+        ));
     }
 }

@@ -22,6 +22,7 @@ use core_privacy\local\request\approved_userlist;
 use core_privacy\local\request\contextlist;
 use core_privacy\local\request\userlist;
 use core_privacy\local\request\writer;
+use local_proxmoxvm\trace\api as trace_api;
 use local_proxmoxvm\vm_manager;
 
 defined('MOODLE_INTERNAL') || die();
@@ -59,6 +60,13 @@ class provider implements
             'username' => 'privacy:metadata:proxmox:username',
         ], 'privacy:metadata:proxmox');
 
+        $collection->add_database_table(trace_api::TABLE, [
+            'userid'        => 'privacy:metadata:local_proxmoxvm_trace:userid',
+            'courseid'      => 'privacy:metadata:local_proxmoxvm_trace:courseid',
+            'payload'       => 'privacy:metadata:local_proxmoxvm_trace:payload',
+            'timecollected' => 'privacy:metadata:local_proxmoxvm_trace:timecollected',
+        ], 'privacy:metadata:local_proxmoxvm_trace');
+
         return $collection;
     }
 
@@ -67,8 +75,9 @@ class provider implements
      * @return contextlist
      */
     public static function get_contexts_for_userid(int $userid): contextlist {
+        global $DB;
         $contextlist = new contextlist();
-        if (vm_manager::get_user_vms($userid)) {
+        if (vm_manager::get_user_vms($userid) || $DB->record_exists(trace_api::TABLE, ['userid' => $userid])) {
             $contextlist->add_system_context();
         }
         return $contextlist;
@@ -81,6 +90,7 @@ class provider implements
         $context = $userlist->get_context();
         if ($context instanceof \context_system) {
             $userlist->add_from_sql('userid', "SELECT userid FROM {local_proxmoxvm}", []);
+            $userlist->add_from_sql('userid', "SELECT userid FROM {local_proxmoxvm_trace}", []);
         }
     }
 
@@ -95,10 +105,6 @@ class provider implements
         }
         $userid = $contextlist->get_user()->id;
         $records = $DB->get_records('local_proxmoxvm', ['userid' => $userid]);
-        if (!$records) {
-            return;
-        }
-
         $data = [];
         foreach ($records as $record) {
             $data[] = (object) [
@@ -112,10 +118,33 @@ class provider implements
                 'timecreated' => $record->timecreated ? userdate($record->timecreated) : '',
             ];
         }
-        writer::with_context(\context_system::instance())->export_data(
-            [get_string('pluginname', 'local_proxmoxvm')],
-            (object) ['vms' => $data]
-        );
+        if ($data) {
+            writer::with_context(\context_system::instance())->export_data(
+                [get_string('pluginname', 'local_proxmoxvm')],
+                (object) ['vms' => $data]
+            );
+        }
+
+        // Lab inspections: what was read in the course VM, and the checks.
+        $traces = [];
+        foreach ($DB->get_records(trace_api::TABLE, ['userid' => $userid], 'timecollected ASC', 'id') as $row) {
+            $trace = trace_api::get_trace((int) $row->id);
+            if ($trace) {
+                $traces[] = (object) [
+                    'courseid'      => $trace['row']->courseid,
+                    'purpose'       => $trace['row']->purpose,
+                    'status'        => $trace['row']->status,
+                    'timecollected' => userdate($trace['row']->timecollected),
+                    'result'        => $trace['result'],
+                ];
+            }
+        }
+        if ($traces) {
+            writer::with_context(\context_system::instance())->export_data(
+                [get_string('pluginname', 'local_proxmoxvm'), get_string('traces', 'local_proxmoxvm')],
+                (object) ['inspections' => $traces]
+            );
+        }
     }
 
     /**
@@ -125,6 +154,7 @@ class provider implements
         global $DB;
         if ($context instanceof \context_system) {
             $DB->delete_records('local_proxmoxvm');
+            $DB->delete_records(trace_api::TABLE);
         }
     }
 
@@ -135,6 +165,7 @@ class provider implements
         global $DB;
         if (in_array(CONTEXT_SYSTEM, $contextlist->get_contextlevels())) {
             $DB->delete_records('local_proxmoxvm', ['userid' => $contextlist->get_user()->id]);
+            $DB->delete_records(trace_api::TABLE, ['userid' => $contextlist->get_user()->id]);
         }
     }
 
@@ -153,5 +184,6 @@ class provider implements
         }
         list($insql, $params) = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED);
         $DB->delete_records_select('local_proxmoxvm', "userid $insql", $params);
+        $DB->delete_records_select(trace_api::TABLE, "userid $insql", $params);
     }
 }

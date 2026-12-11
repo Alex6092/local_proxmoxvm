@@ -283,8 +283,9 @@ class vm_access {
 
             if (!$open) {
                 // Closing now, or restarted outside Moodle while closed. The
-                // task checks the real power state before acting.
-                if ($was || ($record->status ?? '') === 'running') {
+                // task checks the real power state before acting. A VM held
+                // by a lab inspection is shut down by the inspection itself.
+                if (($was || ($record->status ?? '') === 'running') && !vm_manager::is_held($record)) {
                     vm_manager::request_poweroff((int) $record->id);
                     $stats['poweroff']++;
                 }

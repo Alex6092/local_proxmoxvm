@@ -17,6 +17,7 @@
 namespace local_proxmoxvm\task;
 
 use local_proxmoxvm\course_vm;
+use local_proxmoxvm\trace\api as trace_api;
 use local_proxmoxvm\vm_access;
 use local_proxmoxvm\vm_manager;
 
@@ -64,9 +65,20 @@ class reconcile extends \core\task\scheduled_task {
         $records = $DB->get_records(vm_manager::TABLE, ['provisionstate' => vm_manager::STATE_READY]);
         foreach ($records as $record) {
             vm_manager::refresh_status($record);
-            if (($record->status ?? '') === 'running' && !$access->is_open($record)) {
+            if (($record->status ?? '') === 'running' && !$access->is_open($record)
+                    && !vm_manager::is_held($record)) {
                 vm_manager::request_poweroff((int) $record->id);
             }
+        }
+
+        // Lab verification: inspections older than the retention period.
+        try {
+            $purged = trace_api::purge();
+            if ($purged) {
+                mtrace("local_proxmoxvm: {$purged} old lab inspection(s) deleted.");
+            }
+        } catch (\Throwable $e) {
+            mtrace('local_proxmoxvm trace purge failed: ' . $e->getMessage());
         }
     }
 }

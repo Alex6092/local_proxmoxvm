@@ -6,8 +6,8 @@ allumage / arrêt / redémarrage, snapshots, réinitialisation, et **console noV
 
 Développé pour **Moodle 5.2+** (arborescence `public/`) et **Proxmox VE 6.4+**.
 
-> État : **fonctionnel** (v0.6.0) — provisionnement, espace utilisateur, espace enseignant,
-> console, mot de passe par VM et VM de cours sont en place.
+> État : **fonctionnel** (v0.7.0) — provisionnement, espace utilisateur, espace enseignant,
+> console, mot de passe par VM, VM de cours et vérification des TP sont en place.
 
 ## Fonctionnalités
 
@@ -28,6 +28,12 @@ Développé pour **Moodle 5.2+** (arborescence `public/`) et **Proxmox VE 6.4+**
   (`local_classhours`, optionnel). Démarrage et extinction automatiques en début et fin de
   créneau, indépendante du blocage par cohorte, **mode évaluation** qui ferme les autres VM
   de l'élève pendant la séance, gabarit propre au cours, réinitialisation de toute la classe.
+  Pas de snapshot ni de réinitialisation côté élève : le travail reste jusqu'à la correction.
+- **Vérification des TP** : par l'agent invité QEMU, inspection de la VM de cours d'un élève
+  (commandes tapées horodatées, sudo, paquets, connexions, services, fichiers modifiés) et
+  exécution des vérifications d'état propres à chaque devoir (service, ports, pare-feu,
+  routage…). Une VM éteinte est réveillée pour l'inspection sans être ouverte à l'élève.
+  Utilisée par la Correction IA (`assignfeedback_ai`) pour confronter le rapport de TP à la VM.
 - **Cluster plein** → mise en file d'attente + notification Moodle aux enseignants.
 
 ## Prérequis
@@ -61,7 +67,8 @@ réglages, reverse proxy pour la console, mot de passe par VM, dépannage) :
 | Règles d'accès | interrupteurs (cohorte, cours), heures de cours, mode évaluation (`vm_access`) |
 | Tâches adhoc / cron | clone lié, configuration, suppression, réconciliation statut/IP, ouverture/fermeture chaque minute |
 | Client REST | dialogue avec l'API Proxmox (authentification par jeton) |
-| Pages Moodle | tableau de bord étudiant, page enseignant, console, diagnostic |
+| Vérification des TP | `trace\api::inspect()` : réveil maintenu, script `inspect.py` via l'agent invité, journal des inspections |
+| Pages Moodle | tableau de bord étudiant, page enseignant, inspections, console, diagnostic |
 | Reverse proxy | relaie le websocket VNC (jeton injecté, Proxmox jamais exposé) |
 
 ## Sécurité
@@ -79,10 +86,11 @@ local/proxmoxvm/          # le plugin Moodle
 ├── classes/              # client Proxmox, logique métier, tâches, observateurs, RGPD, diagnostic
 ├── db/                   # schéma, événements, tâches, capabilities, messages, upgrade
 ├── lang/{en,fr}/         # chaînes anglaises + françaises
+├── scripts/              # inspect.py (inspection) et tptrace.sh (kit de traçabilité), exécutés dans les VM
 ├── templates/            # tableau de bord (Mustache)
 ├── thirdparty/novnc/     # client noVNC (à déposer — voir le README du plugin)
 ├── cli/diagnose.php      # diagnostic en ligne de commande
-├── index.php manage.php course.php console.php diagnose.php   # pages
+├── index.php manage.php course.php trace.php console.php diagnose.php   # pages
 ├── settings.php version.php lib.php                # plomberie Moodle
 └── README.md             # guide de déploiement détaillé
 ```

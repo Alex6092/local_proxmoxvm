@@ -28,6 +28,7 @@ require(__DIR__ . '/../../config.php');
 use local_proxmoxvm\classhours;
 use local_proxmoxvm\course_vm;
 use local_proxmoxvm\proxmox\node_selector;
+use local_proxmoxvm\trace\api as trace_api;
 use local_proxmoxvm\vm_access;
 use local_proxmoxvm\vm_manager;
 
@@ -96,6 +97,16 @@ if ($action && confirm_sesskey()) {
     } else if ($action === 'exammode') {
         course_vm::set_exammode($course->id, (bool) optional_param('exammode', 0, PARAM_BOOL));
         redirect($pageurl, get_string('changessaved'), null, $success);
+
+    } else if ($action === 'verify') {
+        $on = (bool) optional_param('verifyenabled', 0, PARAM_BOOL);
+        $count = course_vm::set_verify($course->id, $on);
+        redirect($pageurl, $on ? get_string('labverify_savedmsg', 'local_proxmoxvm', $count) : get_string('changessaved'),
+            null, $success);
+
+    } else if ($action === 'installkit') {
+        $count = course_vm::install_kit_all($course->id);
+        redirect($pageurl, get_string('labverify_kitqueued', 'local_proxmoxvm', $count), null, $success);
 
     } else if ($action === 'nodemap') {
         require_capability('local/proxmoxvm:manage', context_system::instance());
@@ -245,6 +256,33 @@ echo html_writer::div(get_string('exammode_desc', 'local_proxmoxvm'), 'form-text
 echo html_writer::tag('button', get_string('savechanges'), ['type' => 'submit', 'class' => 'btn btn-secondary']);
 echo html_writer::end_tag('form');
 
+// -- Lab verification. --------------------------------------------------------
+
+echo $OUTPUT->heading(get_string('labverify', 'local_proxmoxvm'), 3);
+echo html_writer::start_tag('form', ['method' => 'post', 'action' => $pageurl->out(false), 'class' => 'mb-2']);
+echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
+echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'action', 'value' => 'verify']);
+echo html_writer::start_div('form-check mb-2');
+echo html_writer::checkbox('verifyenabled', 1, !empty($settings->verifyenabled),
+    get_string('labverify_label', 'local_proxmoxvm'),
+    ['class' => 'form-check-input', 'id' => 'local_proxmoxvm_verifyenabled'], ['class' => 'form-check-label']);
+echo html_writer::end_div();
+echo html_writer::div(get_string('labverify_desc', 'local_proxmoxvm'), 'form-text mb-2');
+echo html_writer::tag('button', get_string('savechanges'), ['type' => 'submit', 'class' => 'btn btn-secondary']);
+echo html_writer::end_tag('form');
+if (!empty($settings->verifyenabled)) {
+    $kitok = count(array_filter($ready, function($vm) {
+        return !trace_api::kit_outdated($vm);
+    }));
+    echo html_writer::div(get_string('labverify_kitcount', 'local_proxmoxvm',
+        (object) ['ok' => $kitok, 'total' => count($ready)]), 'mt-2 mb-2');
+    echo $OUTPUT->single_button(new moodle_url($pageurl, ['action' => 'installkit']),
+        get_string('labverify_installkit', 'local_proxmoxvm'), 'post', ['type' => 'secondary']);
+    echo html_writer::div(get_string('labverify_installkit_desc', 'local_proxmoxvm'), 'form-text mb-4');
+} else {
+    echo html_writer::div('', 'mb-4');
+}
+
 // -- Students' VMs. -----------------------------------------------------------
 
 echo $OUTPUT->heading(get_string('coursevms_list', 'local_proxmoxvm'), 3);
@@ -285,8 +323,10 @@ if (!$vms) {
         get_string('col_state', 'local_proxmoxvm'),
         get_string('field_ip', 'local_proxmoxvm'),
         get_string('col_access', 'local_proxmoxvm'),
+        get_string('col_traces', 'local_proxmoxvm'),
         get_string('col_actions', 'local_proxmoxvm'),
     ];
+    $tracecounts = trace_api::count_traces($course->id);
     foreach ($vms as $vm) {
         $owner = $owners[$vm->userid] ?? null;
         $isready = $vm->provisionstate === vm_manager::STATE_READY;
@@ -320,6 +360,14 @@ if (!$vms) {
                 get_string('resetvm', 'local_proxmoxvm'), 'post', ['type' => 'warning']);
         }
 
+        $tracecell = html_writer::link(
+            new moodle_url('/local/proxmoxvm/trace.php', ['id' => $course->id, 'userid' => $vm->userid]),
+            get_string('traces_count', 'local_proxmoxvm', (int) ($tracecounts[$vm->userid] ?? 0)));
+        if (!empty($settings->verifyenabled) && $isready) {
+            $tracecell .= html_writer::div(get_string(trace_api::kit_outdated($vm) ? 'labverify_kitmissing'
+                : 'labverify_kitok', 'local_proxmoxvm'), 'small text-muted');
+        }
+
         $table->data[] = [
             $owner ? fullname($owner) : '#' . $vm->userid,
             ($vm->vmid ?: '—') . ($vm->name ? html_writer::div(s($vm->name), 'small text-muted') : ''),
@@ -327,6 +375,7 @@ if (!$vms) {
             $state,
             $vm->ipaddress ? html_writer::tag('code', s($vm->ipaddress)) : '—',
             $accesscell,
+            $tracecell,
             $actions,
         ];
     }

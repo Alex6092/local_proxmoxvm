@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="local/proxmoxvm/db" VERSION="20261130" COMMENT="XMLDB file for local_proxmoxvm"
+<XMLDB PATH="local/proxmoxvm/db" VERSION="20261207" COMMENT="XMLDB file for local_proxmoxvm"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:noNamespaceSchemaLocation="../../../lib/xmldb/xmldb.xsd"
 >
@@ -22,6 +22,8 @@
         <FIELD NAME="cipassword" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Encrypted per-VM cloud-init password (core encryption)."/>
         <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Course of a course VM (0 = personal VM)."/>
         <FIELD NAME="accessopen" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="Access state last applied by the access_sync task (1 = open)."/>
+        <FIELD NAME="holduntil" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="A lab inspection keeps the VM running until this time (the access rules do not stop it)."/>
+        <FIELD NAME="traceversion" TYPE="int" LENGTH="4" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Version of the traceability kit installed in the guest (0 = none)."/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
       </FIELDS>
@@ -54,6 +56,7 @@
         <FIELD NAME="enabled" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="1 = every student of the course gets a course VM."/>
         <FIELD NAME="accessenabled" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Teacher switch: 1 = course VMs open (during class hours when configured)."/>
         <FIELD NAME="exammode" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="1 = the students' other VMs are closed while their course VM is open."/>
+        <FIELD NAME="verifyenabled" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="1 = lab verification: the course VMs may be inspected (and started) for the correction, teachers' checks run as root."/>
         <FIELD NAME="nodemap" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Per-course node|template|storage lines (empty = global nodemap)."/>
         <FIELD NAME="timeaccesschanged" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Last time the access switch was changed."/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
@@ -62,6 +65,35 @@
         <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
         <KEY NAME="courseid" TYPE="foreign-unique" FIELDS="courseid" REFTABLE="course" REFFIELDS="id"/>
       </KEYS>
+    </TABLE>
+    <TABLE NAME="local_proxmoxvm_trace" COMMENT="Log of the lab inspections of course VMs (trace of what was done, teachers' checks).">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="vmrecordid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="local_proxmoxvm record of the VM (may be deleted since)."/>
+        <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="Course of the course VM."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="Student who owns the VM."/>
+        <FIELD NAME="vmid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Proxmox VMID at the time of the inspection."/>
+        <FIELD NAME="purpose" TYPE="char" LENGTH="16" NOTNULL="true" DEFAULT="correction" SEQUENCE="false" COMMENT="correction|reset|manual."/>
+        <FIELD NAME="initiator" TYPE="char" LENGTH="100" NOTNULL="true" DEFAULT="" SEQUENCE="false" COMMENT="Who asked for it (e.g. assignfeedback_ai:assignment id)."/>
+        <FIELD NAME="checkshash" TYPE="char" LENGTH="40" NOTNULL="true" DEFAULT="" SEQUENCE="false" COMMENT="SHA-1 of the checks run (empty: none)."/>
+        <FIELD NAME="timefrom" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Start of the window inspected."/>
+        <FIELD NAME="timeto" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="End of the window inspected."/>
+        <FIELD NAME="status" TYPE="char" LENGTH="16" NOTNULL="true" DEFAULT="ok" SEQUENCE="false" COMMENT="ok|stopped|noagent|error|novm|disabled."/>
+        <FIELD NAME="woke" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="1 = the VM was started for the inspection."/>
+        <FIELD NAME="payload" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Result of the inspection: JSON, gzip, base64."/>
+        <FIELD NAME="sha256" TYPE="char" LENGTH="64" NOTNULL="true" DEFAULT="" SEQUENCE="false" COMMENT="SHA-256 of the JSON result."/>
+        <FIELD NAME="errormessage" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Error detail when status is not ok."/>
+        <FIELD NAME="timecollected" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="userid" TYPE="foreign" FIELDS="userid" REFTABLE="user" REFFIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="courseuser" UNIQUE="false" FIELDS="courseid, userid"/>
+        <INDEX NAME="vmrecordid" UNIQUE="false" FIELDS="vmrecordid"/>
+        <INDEX NAME="timecollected" UNIQUE="false" FIELDS="timecollected"/>
+      </INDEXES>
     </TABLE>
   </TABLES>
 </XMLDB>

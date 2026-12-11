@@ -240,6 +240,89 @@ class client {
     }
 
     /**
+     * Ping the guest agent. Throws when it does not answer (VM stopped, still
+     * booting, agent missing or stopped in the guest, or missing privilege:
+     * VM.Monitor on PVE 8 and older, VM.GuestAgent.Audit on PVE 9).
+     *
+     * @param string $node
+     * @param int $vmid
+     */
+    public function agent_ping(string $node, int $vmid): void {
+        $this->call('POST', "/nodes/{$node}/qemu/{$vmid}/agent/ping");
+    }
+
+    /**
+     * Start a program in the guest, as root, through the guest agent.
+     *
+     * The program is sent as a single "command" value: the form encoding of
+     * call() would turn an argument list into command[0]=..., which Proxmox
+     * rejects. Pass a script on standard input instead (input-data, 64 KiB
+     * max). Needs VM.Monitor (PVE 8 and older) or VM.GuestAgent.Unrestricted
+     * (PVE 9).
+     *
+     * @param string $node
+     * @param int $vmid
+     * @param string $program Absolute path of the program, without arguments.
+     * @param string $input Data written to the program's standard input.
+     * @return int Guest process id.
+     */
+    public function agent_exec(string $node, int $vmid, string $program, string $input = ''): int {
+        $params = ['command' => $program];
+        if ($input !== '') {
+            $params['input-data'] = $input;
+        }
+        $data = (array) $this->call('POST', "/nodes/{$node}/qemu/{$vmid}/agent/exec", $params);
+        if (!isset($data['pid'])) {
+            throw new \moodle_exception('erroragent', 'local_proxmoxvm', '', 'exec: no pid');
+        }
+        return (int) $data['pid'];
+    }
+
+    /**
+     * State of a program started with agent_exec(). Proxmox decodes the
+     * base64 output of the agent: out-data and err-data are plain text.
+     *
+     * @param string $node
+     * @param int $vmid
+     * @param int $pid
+     * @return array exited, exitcode, out-data, err-data, out-truncated...
+     */
+    public function agent_exec_status(string $node, int $vmid, int $pid): array {
+        return (array) $this->call('GET', "/nodes/{$node}/qemu/{$vmid}/agent/exec-status", ['pid' => $pid]);
+    }
+
+    /**
+     * Run a program in the guest and wait for it to finish.
+     *
+     * @param string $node
+     * @param int $vmid
+     * @param string $program Absolute path of the program, without arguments.
+     * @param string $input Standard input.
+     * @param int $timeout Seconds.
+     * @return array{exitcode: int, out: string, err: string, truncated: bool}
+     * @throws \moodle_exception on agent error or timeout.
+     */
+    public function agent_run(string $node, int $vmid, string $program, string $input = '', int $timeout = 60): array {
+        $pid = $this->agent_exec($node, $vmid, $program, $input);
+        $start = time();
+        while (true) {
+            $status = $this->agent_exec_status($node, $vmid, $pid);
+            if (!empty($status['exited'])) {
+                return [
+                    'exitcode' => isset($status['exitcode']) ? (int) $status['exitcode'] : -1,
+                    'out' => (string) ($status['out-data'] ?? ''),
+                    'err' => (string) ($status['err-data'] ?? ''),
+                    'truncated' => !empty($status['out-truncated']) || !empty($status['err-truncated']),
+                ];
+            }
+            if ((time() - $start) >= $timeout) {
+                throw new \moodle_exception('erroragenttimeout', 'local_proxmoxvm');
+            }
+            sleep(1);
+        }
+    }
+
+    /**
      * Open a VNC proxy session for a VM in websocket mode.
      *
      * Must be called on the node that hosts the VM.

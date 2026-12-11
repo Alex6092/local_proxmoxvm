@@ -18,6 +18,7 @@ namespace local_proxmoxvm\event;
 
 use local_proxmoxvm\cohort_access;
 use local_proxmoxvm\course_vm;
+use local_proxmoxvm\trace\api as trace_api;
 use local_proxmoxvm\vm_manager;
 
 defined('MOODLE_INTERNAL') || die();
@@ -78,10 +79,12 @@ class observer {
      * @param \core\event\user_deleted $event
      */
     public static function user_deleted(\core\event\user_deleted $event): void {
+        global $DB;
         try {
             foreach (vm_manager::get_user_vms((int) $event->objectid) as $vm) {
                 vm_manager::request_deprovision((int) $vm->id);
             }
+            $DB->delete_records(trace_api::TABLE, ['userid' => (int) $event->objectid]);
         } catch (\Throwable $e) {
             debugging('local_proxmoxvm user_deleted: ' . $e->getMessage(), DEBUG_DEVELOPER);
         }

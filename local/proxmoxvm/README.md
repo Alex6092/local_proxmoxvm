@@ -3,11 +3,12 @@
 Plugin Moodle (`local`) qui provisionne une machine virtuelle Proxmox par étudiant
 et lui en donne le contrôle. Développé pour **Moodle 5.2+** et **Proxmox VE 6.4+**.
 
-> État : **M1 + M2 + M3 complets** (v0.6.0). Provisionnement par cohorte (clone lié,
+> État : **M1 + M2 + M3 complets** (v0.7.0). Provisionnement par cohorte (clone lié,
 > nœud le moins chargé, async), espace utilisateur (icône navbar, statut/IP/SSH/mot de
 > passe, allumage/arrêt/redémarrage, snapshots, réinitialisation à l'état initial),
 > console noVNC intégrée, mot de passe unique chiffré par VM, interrupteur d'accès par
-> cohorte, et **VM de cours** ouvertes pendant les heures de cours.
+> cohorte, **VM de cours** ouvertes pendant les heures de cours, et **vérification des TP**
+> (inspection des VM de cours pour la Correction IA).
 
 ## Ce que fait le M1
 
@@ -101,10 +102,18 @@ Sur le nœud principal :
 
 ```bash
 # Rôle au moindre privilège
+# - Proxmox VE 8 et avant : l'agent invité (IP, vérification des TP) relève de VM.Monitor
 pveum role add MoodleVM -privs "VM.Allocate VM.Clone VM.Config.Disk VM.Config.CPU \
   VM.Config.Memory VM.Config.Network VM.Config.Options VM.Config.Cloudinit \
-  VM.PowerMgmt VM.Snapshot VM.Audit VM.Console Datastore.AllocateSpace \
+  VM.PowerMgmt VM.Snapshot VM.Audit VM.Console VM.Monitor Datastore.AllocateSpace \
   Datastore.Audit Sys.Audit"
+# - Proxmox VE 9 : VM.Monitor n'existe plus, remplacé par les privilèges VM.GuestAgent.*
+pveum role add MoodleVM -privs "VM.Allocate VM.Clone VM.Config.Disk VM.Config.CPU \
+  VM.Config.Memory VM.Config.Network VM.Config.Options VM.Config.Cloudinit \
+  VM.PowerMgmt VM.Snapshot VM.Audit VM.Console VM.GuestAgent.Audit \
+  VM.GuestAgent.Unrestricted Datastore.AllocateSpace Datastore.Audit Sys.Audit"
+# Rôle déjà créé : ajoutez seulement le privilège manquant, par exemple
+#   pveum role modify MoodleVM -append 1 -privs "VM.Monitor"
 
 # Utilisateur dédié
 pveum user add moodle@pve
@@ -252,13 +261,15 @@ capability `local/proxmoxvm:managecourse`, enseignants éditeurs et gestionnaire
   VM personnelle et VM de cours en même temps (RAM du cluster).
 - **Côté élève** : la VM de cours apparaît dans *Ma machine virtuelle* avec le nom du cours.
   Fermée, elle n'affiche que son nom et la raison (« Prochaine ouverture : … ») ; ouverte, la
-  page indique l'heure d'extinction automatique.
+  page indique l'heure d'extinction automatique. Pas de snapshot ni de réinitialisation par
+  l'élève (voir *Verrouillage des VM de cours*).
 - **Gabarits** : par défaut, les gabarits globaux. Un administrateur (capability système
   `local/proxmoxvm:manage`) peut saisir des gabarits propres au cours, au même format
   `nœud|vmidgabarit|stockage` (pour une image de TP préparée). Ils ne valent que pour les VM
   créées ensuite.
 - **Réinitialiser** une VM ou **toutes les VM** du cours les remet à leur snapshot `initial`
   (avant un nouveau TP évalué). **Désactiver** supprime définitivement toutes les VM du cours.
+- **Vérification des TP** (v0.7.0) : voir la section dédiée plus bas.
 
 > ⚠️ **Cron chaque minute** obligatoire pour des démarrages/extinctions à l'heure. À
 > l'ouverture d'une séance, toute la classe démarre en même temps : prévoir la RAM (une VM
@@ -266,6 +277,98 @@ capability `local/proxmoxvm:managecourse`, enseignants éditeurs et gestionnaire
 
 > Les restaurations de snapshot s'exécutent en **tâche de fond** (arrêt → restauration →
 > redémarrage) via le cron Moodle ; les autres actions sont immédiates.
+
+### Verrouillage des VM de cours (v0.7.0)
+
+Sur une VM de cours, l'élève garde **Allumer / Éteindre / Redémarrer** et la **console**
+pendant ses créneaux, mais n'a **ni snapshots, ni restauration, ni réinitialisation** : le
+bloc est masqué sur sa page et les actions sont refusées côté serveur. Le travail d'un TP
+reste donc dans la VM jusqu'à sa correction, et un élève ne peut pas effacer ce qu'il a fait
+(ou n'a pas fait) juste avant. Seul l'enseignant réinitialise, depuis la page du cours. Si la
+vérification des TP est active et que la VM tourne, la trace est **capturée juste avant la
+réinitialisation** (inspection « Avant réinitialisation »). Les VM personnelles ne changent pas.
+
+### Vérification des TP (v0.7.0)
+
+La **Correction IA** des devoirs (`assignfeedback_ai` 2.3.0 et plus) peut confronter le
+rapport de TP d'un élève à sa **VM de cours** :
+
+- **ce qui a été exécuté** : commandes tapées avec leur heure (kit de traçabilité et
+  historiques du shell), `sudo`/`su`, paquets (`apt`), connexions SSH et console, services
+  démarrés ou arrêtés, journal `fail2ban`, fichiers modifiés (`/etc`, `/root`, `/home`,
+  `/opt`, `/srv`, `/var/www`), indices d'altération (historique désactivé ou vers
+  `/dev/null`, kit absent, journal non persistant) ;
+- **l'état réel de la VM** : des **vérifications propres à chaque devoir** (service actif,
+  port en écoute, configuration effective, règles de pare-feu ou de routage…), écrites par
+  l'enseignant dans le devoir et exécutées dans la VM.
+
+**Fonctionnement.** Tout passe par l'**agent invité QEMU** (`agent/exec`), sans réseau ni SSH :
+le pare-feu et le durcissement SSH faits par l'élève n'empêchent rien. Le script
+`scripts/inspect.py` (Python 3, bibliothèque standard) est envoyé sur l'entrée de
+`/usr/bin/python3` ; il lit la trace **avant** de lancer les vérifications, chacune par
+`bash --noprofile --norc -c` avec un environnement propre, 15 s par commande, 90 s au total,
+sorties plafonnées. Un devoir peut aussi fournir un **script d'analyse** complet (bash
+multi-lignes, 16 000 octets au plus) : il passe en premier, avec 60 s et 32 Ko de sortie, hors
+du budget des vérifications. L'inspection a lieu **à la remise** du devoir (état au moment du rendu) ;
+la preuve est figée côté Correction IA et réutilisée en recorrection.
+
+**VM éteinte : réveil pour correction.** Hors créneau, la VM est démarrée pour l'inspection
+puis rééteinte. Pendant ce temps elle est **maintenue** (`holduntil`, 15 min au plus) : les
+règles d'accès ne l'éteignent pas, mais l'**élève reste fermé** (page et console). Le réglage
+*VM démarrées en même temps pour les inspections* (`maxwake`, 4 par défaut) limite la charge
+du cluster ; les inspections suivantes attendent leur tour (statut « occupé », réessai
+automatique). Si le créneau de l'élève s'ouvre pendant l'inspection, la VM reste allumée.
+
+**Activation (par cours).** Page **VM du cours → Vérification des TP** : case *Autoriser
+l'inspection des VM de cours pour la correction*. L'activation met en file l'installation du
+**kit de traçabilité** dans les VM allumées ; les autres le reçoivent à leur prochain démarrage
+(ou au bouton *Installer ou mettre à jour le kit*). La colonne **Inspections** du tableau mène
+à la page `trace.php` d'un élève : journal des inspections, détail (chronologie,
+vérifications, historiques, fichiers modifiés, points d'attention) et bouton *Inspecter
+maintenant*. Les élèves voient un avertissement sur la page de leur VM.
+
+**Prérequis.**
+- Privilèges de l'agent invité sur le rôle du jeton (voir *Utilisateur et jeton d'API*) :
+  `VM.Monitor` (PVE ≤ 8) ou `VM.GuestAgent.Audit` + `VM.GuestAgent.Unrestricted` (PVE 9).
+  La page *Diagnostic* teste le ping de l'agent, l'exécution d'une commande et `python3` sur
+  une VM allumée.
+- Dans le gabarit : `qemu-guest-agent` actif et `python3` (présent sur les images cloud
+  Debian/Ubuntu, cloud-init en dépend).
+- Cron chaque minute (les inspections sont des tâches adhoc).
+
+**Kit de traçabilité** (`scripts/tptrace.sh`, installé en `/etc/profile.d/zz-tptrace.sh` et
+sourcé depuis `/etc/bash.bashrc` pour couvrir `sudo -i`, `sudo su` et les shells non-login) :
+historique horodaté (`HISTTIMEFORMAT`), écrit à chaque commande (`history -a`), et chaque
+commande journalisée dans le journal systemd (`logger -t tptrace`, avec utilisateur, tty et
+répertoire), journal rendu persistant (`/var/log/journal`). Pour l'intégrer directement au
+gabarit (évite l'installation au premier démarrage) :
+
+```bash
+virt-customize -a debian-12-genericcloud-amd64.qcow2 \
+  --mkdir /var/log/journal \
+  --upload /chemin/vers/moodle/local/proxmoxvm/scripts/tptrace.sh:/etc/profile.d/zz-tptrace.sh \
+  --run-command 'chmod 644 /etc/profile.d/zz-tptrace.sh' \
+  --run-command 'printf "\n# Lab traceability (Moodle, local_proxmoxvm).\n[ -r /etc/profile.d/zz-tptrace.sh ] && . /etc/profile.d/zz-tptrace.sh\n" >> /etc/bash.bashrc'
+```
+
+**Journal et données personnelles.** Chaque inspection est enregistrée dans
+`local_proxmoxvm_trace` (motif, demandeur, période, statut, résultat compressé et son
+empreinte SHA-256), conservée `traceretentiondays` jours (365 par défaut), exportée et
+supprimée par l'API vie privée de Moodle.
+
+**Limites.**
+- Les élèves sont **root** dans leur VM : un élève déterminé peut falsifier la trace ou la
+  sortie d'une commande. Le dispositif attrape le copier-coller du cours, les rapports
+  générés par IA et les captures d'un camarade, et signale une trace vide face à un rapport
+  complet ; c'est un **indice**, pas une preuve.
+- Les vérifications s'exécutent **en root** dans les VM des élèves : préférez des commandes
+  en **lecture seule** (`systemctl is-active`, `ss -tlnp`, `sshd -T`, `nft list ruleset`,
+  `ip route`…). Seuls les cours où la case est cochée les exécutent, et chaque exécution est
+  journalisée.
+- Pendant un réveil (quelques minutes), la VM est joignable sur le réseau.
+- Les tests menés depuis une autre machine (scan, connexion SSH) n'apparaissent
+  qu'indirectement (échecs SSH, bannissements `fail2ban`).
+- L'état vérifié est celui de la **remise**, pas celui de la date limite.
 
 ## Console intégrée (M3)
 

@@ -156,6 +156,56 @@ class diagnostics {
             ? "=> {$eligible} noeud(s) eligible(s). Le provisionnement devrait fonctionner."
             : '=> Aucun noeud eligible : c\'est la cause du message "pas de capacite".';
 
+        $out[] = '';
+        foreach (self::guest_agent($client) as $line) {
+            $out[] = $line;
+        }
+        return $out;
+    }
+
+    /**
+     * Guest agent check on one running VM: ping, then exec (used by the IP
+     * lookup, the traceability kit and the lab inspections).
+     *
+     * @param client $client
+     * @return string[]
+     */
+    protected static function guest_agent(client $client): array {
+        global $DB;
+        $out = ['Agent invite (IP, verification des TP) :'];
+        $records = $DB->get_records_select(vm_manager::TABLE, 'provisionstate = ? AND status = ? AND vmid IS NOT NULL',
+            [vm_manager::STATE_READY, 'running'], 'statuschecked DESC', '*', 0, 1);
+        $record = $records ? reset($records) : null;
+        if (!$record) {
+            $out[] = '  (aucune VM allumee a tester)';
+            return $out;
+        }
+        $out[] = "  VM teste : {$record->vmid} ({$record->name}) sur {$record->node}";
+        try {
+            $client->agent_ping($record->node, (int) $record->vmid);
+            $out[] = '  [OK] ping de l\'agent';
+        } catch (\Throwable $e) {
+            $out[] = '  [X] ping de l\'agent : ' . $e->getMessage();
+            $out[] = '  => Agent absent ou arrete dans la VM, ou privilege manquant au jeton :';
+            $out[] = '     VM.Monitor (PVE 8 et avant) ou VM.GuestAgent.Audit (PVE 9).';
+            return $out;
+        }
+        try {
+            $result = $client->agent_run($record->node, (int) $record->vmid, '/bin/true', '', 30);
+            $out[] = '  [OK] execution d\'une commande (code ' . $result['exitcode'] . ')';
+        } catch (\Throwable $e) {
+            $out[] = '  [X] execution d\'une commande : ' . $e->getMessage();
+            $out[] = '  => Necessaire a la verification des TP : privilege VM.Monitor (PVE 8 et avant)';
+            $out[] = '     ou VM.GuestAgent.Unrestricted (PVE 9) sur le role du jeton.';
+        }
+        try {
+            $result = $client->agent_run($record->node, (int) $record->vmid, '/usr/bin/python3', 'print(1)', 30);
+            $out[] = $result['exitcode'] === 0
+                ? '  [OK] python3 present (script d\'inspection)'
+                : '  [X] python3 : code ' . $result['exitcode'];
+        } catch (\Throwable $e) {
+            $out[] = '  [X] python3 absent de la VM : la verification des TP ne pourra pas l\'inspecter.';
+        }
         return $out;
     }
 }

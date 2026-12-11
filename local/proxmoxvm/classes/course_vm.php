@@ -61,6 +61,7 @@ class course_vm {
             'enabled'           => 0,
             'accessenabled'     => 0,
             'exammode'          => 0,
+            'verifyenabled'     => 0,
             'nodemap'           => '',
             'timeaccesschanged' => 0,
             'timemodified'      => 0,
@@ -302,6 +303,7 @@ class course_vm {
             }
         }
         $DB->delete_records(self::TABLE, ['courseid' => $courseid]);
+        $DB->delete_records(trace\api::TABLE, ['courseid' => $courseid]);
     }
 
     // -- Teacher actions. -----------------------------------------------------
@@ -326,6 +328,40 @@ class course_vm {
     public static function set_exammode(int $courseid, bool $on): void {
         self::update_settings($courseid, ['exammode' => (int) $on]);
         vm_access::apply();
+    }
+
+    /**
+     * Turn lab verification on or off: when on, the AI correction may inspect
+     * the students' course VMs (start them if needed, read their trace, run
+     * the teachers' checks as root). Turning it on queues the installation of
+     * the traceability kit in the running VMs; the others get it at their
+     * next start.
+     *
+     * @param int $courseid
+     * @param bool $on
+     * @return int Number of kit installations queued.
+     */
+    public static function set_verify(int $courseid, bool $on): int {
+        self::update_settings($courseid, ['verifyenabled' => (int) $on]);
+        return $on ? self::install_kit_all($courseid) : 0;
+    }
+
+    /**
+     * Queue the installation (or update) of the traceability kit in every
+     * ready course VM that lacks it.
+     *
+     * @param int $courseid
+     * @return int Number of installations queued.
+     */
+    public static function install_kit_all(int $courseid): int {
+        $count = 0;
+        foreach (self::get_vms($courseid) as $vm) {
+            if ($vm->provisionstate === vm_manager::STATE_READY && trace\api::kit_outdated($vm)) {
+                trace\api::request_kit_install((int) $vm->id);
+                $count++;
+            }
+        }
+        return $count;
     }
 
     /**

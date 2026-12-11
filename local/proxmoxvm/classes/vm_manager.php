@@ -23,6 +23,7 @@ use local_proxmoxvm\task\deprovision_vm;
 use local_proxmoxvm\task\poweroff_vm;
 use local_proxmoxvm\task\poweron_vm;
 use local_proxmoxvm\task\snapshot_rollback;
+use local_proxmoxvm\trace\api as trace_api;
 
 defined('MOODLE_INTERNAL') || die();
 
@@ -362,6 +363,29 @@ class vm_manager {
     }
 
     /**
+     * Whether a lab inspection keeps the VM running: the access rules do not
+     * power it off until the hold expires. Its owner stays closed out (the
+     * access rules themselves are unchanged).
+     *
+     * @param \stdClass $record
+     * @return bool
+     */
+    public static function is_held(\stdClass $record): bool {
+        return (int) ($record->holduntil ?? 0) > time();
+    }
+
+    /**
+     * Set (or clear, with 0) the inspection hold of a VM.
+     *
+     * @param int $recordid
+     * @param int $until Unix time.
+     */
+    public static function set_hold(int $recordid, int $until): void {
+        global $DB;
+        $DB->set_field(self::TABLE, 'holduntil', $until, ['id' => $recordid]);
+    }
+
+    /**
      * Queue a power-off of a VM whose access is closed. Duplicate requests for
      * the same record are merged by the task manager.
      *
@@ -390,6 +414,10 @@ class vm_manager {
             return;
         }
         if ((new vm_access())->is_open($record)) {
+            return;
+        }
+        if (self::is_held($record)) {
+            // A lab inspection is running in it; it shuts the VM down itself.
             return;
         }
 
@@ -459,6 +487,13 @@ class vm_manager {
         $record->statuschecked = time();
         $record->timemodified = time();
         $DB->update_record(self::TABLE, $record);
+
+        // Lab verification: bring the traceability kit up to date once the
+        // guest has booted (the task waits for the guest agent).
+        if (!empty($record->courseid) && trace_api::is_enabled((int) $record->courseid)
+                && trace_api::kit_outdated($record)) {
+            trace_api::request_kit_install((int) $record->id);
+        }
     }
 
     /**
@@ -546,6 +581,10 @@ class vm_manager {
         $wasrunning = (($status['status'] ?? '') === 'running');
 
         if ($wasrunning) {
+            // Lab verification: keep the trace of a course VM before it is lost.
+            if (!empty($record->courseid)) {
+                trace_api::capture_before_reset($client, $record);
+            }
             $upid = $client->stop_vm($record->node, (int) $record->vmid);
             $client->wait_for_task($record->node, $upid, 60);
         }

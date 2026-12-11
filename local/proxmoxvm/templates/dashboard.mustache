@@ -8,7 +8,9 @@
     Context variables required for this template:
     * hasvm boolean
     * vms array of VM objects (isblocked = access closed: name + blockedmessage only;
-      iscoursevm/coursename/courseurl for course VMs; accessnote = closing time)
+      iscoursevm/coursename/courseurl for course VMs; accessnote = closing time;
+      showsnapshots = false for course VMs: no snapshot or reset by the student;
+      istraced = lab verification on in the VM's course: commands recorded, state checked)
     * sesskey string
     * actionurl string
     * canmanage boolean
@@ -117,6 +119,15 @@
                         </div>
                     {{/canconsole}}
 
+                    {{^showsnapshots}}
+                        <p class="text-muted mt-3 mb-0">{{#str}}coursevm_nosnapshots_note, local_proxmoxvm{{/str}}</p>
+                    {{/showsnapshots}}
+
+                    {{#istraced}}
+                        <div class="alert alert-info mt-3 mb-0">{{#str}}coursevm_traced_note, local_proxmoxvm{{/str}}</div>
+                    {{/istraced}}
+
+                    {{#showsnapshots}}
                     <hr>
                     <h4>{{#str}}snapshots, local_proxmoxvm{{/str}}</h4>
 
@@ -176,6 +187,7 @@
                             </div>
                         </form>
                     {{/quotareached}}
+                    {{/showsnapshots}}
                 {{/isready}}
             </div>
         </div>

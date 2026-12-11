@@ -24,6 +24,7 @@
 
 require(__DIR__ . '/../../config.php');
 
+use local_proxmoxvm\trace\api as trace_api;
 use local_proxmoxvm\vm_access;
 use local_proxmoxvm\vm_manager;
 
@@ -56,6 +57,14 @@ if ($action && confirm_sesskey()) {
     }
     if (!$access->is_open($record)) {
         redirect($indexurl, $access->message($record), null, \core\output\notification::NOTIFY_ERROR);
+    }
+
+    // Course VMs: no snapshot, restore or reset by the student. Only the
+    // teacher resets them, so the work of a lab stays until its correction.
+    if ((int) $record->courseid > 0
+            && in_array($action, ['snapshotcreate', 'snapshotdelete', 'snapshotrollback', 'reset'], true)) {
+        redirect($indexurl, get_string('coursevm_nosnapshots', 'local_proxmoxvm'), null,
+            \core\output\notification::NOTIFY_ERROR);
     }
 
     // Destructive actions get a confirmation step first.
@@ -170,7 +179,9 @@ foreach ($vms as $vm) {
     $snaps = [];
     $snaperror = '';
     $canreset = false;
-    if ($vm->provisionstate === vm_manager::STATE_READY) {
+    // Course VMs: no snapshot or reset on the student side (see above).
+    $showsnapshots = (int) $vm->courseid <= 0;
+    if ($vm->provisionstate === vm_manager::STATE_READY && $showsnapshots) {
         try {
             $overview = vm_manager::snapshot_overview($vm);
             $canreset = $overview['hasinitial'];
@@ -215,6 +226,8 @@ foreach ($vms as $vm) {
         'hassnapshots' => !empty($snaps),
         'snaperror' => $snaperror,
         'quotareached' => ($snapquota > 0 && count($snaps) >= $snapquota),
+        'showsnapshots' => $showsnapshots,
+        'istraced' => (int) $vm->courseid > 0 && trace_api::is_enabled((int) $vm->courseid),
         'canreset' => $canreset,
         'canconsole' => $consoleenabled && $isrunning,
         'consoleurl' => (new moodle_url('/local/proxmoxvm/console.php', ['id' => $vm->id]))->out(false),
