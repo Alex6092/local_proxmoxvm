@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="local/proxmoxvm/db" VERSION="20261207" COMMENT="XMLDB file for local_proxmoxvm"
+<XMLDB PATH="local/proxmoxvm/db" VERSION="20261208" COMMENT="XMLDB file for local_proxmoxvm"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:noNamespaceSchemaLocation="../../../lib/xmldb/xmldb.xsd"
 >
@@ -93,6 +93,56 @@
         <INDEX NAME="courseuser" UNIQUE="false" FIELDS="courseid, userid"/>
         <INDEX NAME="vmrecordid" UNIQUE="false" FIELDS="vmrecordid"/>
         <INDEX NAME="timecollected" UNIQUE="false" FIELDS="timecollected"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_proxmoxvm_prepscript" COMMENT="Preparation scripts of a course, run as root in its course VMs.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="Course whose VMs the script prepares."/>
+        <FIELD NAME="name" TYPE="char" LENGTH="40" NOTNULL="true" SEQUENCE="false" COMMENT="Name of the script, also the name of the snapshot taken after it."/>
+        <FIELD NAME="content" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The script (40000 bytes max)."/>
+        <FIELD NAME="args" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Arguments given to the script ($1, $2...)."/>
+        <FIELD NAME="timeout" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="900" SEQUENCE="false" COMMENT="Seconds the script may run."/>
+        <FIELD NAME="snapshot" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="1 = take a snapshot named after the script when it succeeds."/>
+        <FIELD NAME="sha256" TYPE="char" LENGTH="64" NOTNULL="true" DEFAULT="" SEQUENCE="false" COMMENT="SHA-256 of the content."/>
+        <FIELD NAME="usermodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Teacher who saved it last."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="courseid" TYPE="foreign" FIELDS="courseid" REFTABLE="course" REFFIELDS="id"/>
+      </KEYS>
+    </TABLE>
+    <TABLE NAME="local_proxmoxvm_preprun" COMMENT="Runs of the preparation scripts: one row per VM and per launch (also the audit log).">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="scriptid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="local_proxmoxvm_prepscript row (may be deleted since)."/>
+        <FIELD NAME="scriptname" TYPE="char" LENGTH="40" NOTNULL="true" DEFAULT="" SEQUENCE="false" COMMENT="Name of the script at launch."/>
+        <FIELD NAME="sha256" TYPE="char" LENGTH="64" NOTNULL="true" DEFAULT="" SEQUENCE="false" COMMENT="SHA-256 of the script launched."/>
+        <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="Course of the course VM."/>
+        <FIELD NAME="vmrecordid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="local_proxmoxvm record of the VM."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="Student who owns the VM."/>
+        <FIELD NAME="vmid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Proxmox VMID at launch."/>
+        <FIELD NAME="launchedby" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Teacher who launched it."/>
+        <FIELD NAME="status" TYPE="char" LENGTH="16" NOTNULL="true" DEFAULT="queued" SEQUENCE="false" COMMENT="queued|running|ok|failed|timeout|error|novm."/>
+        <FIELD NAME="exitcode" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Exit code of the script."/>
+        <FIELD NAME="woke" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="1 = the VM was started for the preparation."/>
+        <FIELD NAME="snapshotname" TYPE="char" LENGTH="40" NOTNULL="true" DEFAULT="" SEQUENCE="false" COMMENT="Snapshot taken after the script (empty: none)."/>
+        <FIELD NAME="output" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="End of the output of the script (stdout and stderr)."/>
+        <FIELD NAME="message" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Error or waiting detail."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Launch time."/>
+        <FIELD NAME="timestarted" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timefinished" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="userid" TYPE="foreign" FIELDS="userid" REFTABLE="user" REFFIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="coursescript" UNIQUE="false" FIELDS="courseid, scriptid"/>
+        <INDEX NAME="vmrecordstatus" UNIQUE="false" FIELDS="vmrecordid, status"/>
+        <INDEX NAME="timecreated" UNIQUE="false" FIELDS="timecreated"/>
       </INDEXES>
     </TABLE>
   </TABLES>

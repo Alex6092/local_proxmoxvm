@@ -3,12 +3,13 @@
 Plugin Moodle (`local`) qui provisionne une machine virtuelle Proxmox par étudiant
 et lui en donne le contrôle. Développé pour **Moodle 5.2+** et **Proxmox VE 6.4+**.
 
-> État : **M1 + M2 + M3 complets** (v0.7.0). Provisionnement par cohorte (clone lié,
+> État : **M1 + M2 + M3 complets** (v0.8.0). Provisionnement par cohorte (clone lié,
 > nœud le moins chargé, async), espace utilisateur (icône navbar, statut/IP/SSH/mot de
 > passe, allumage/arrêt/redémarrage, snapshots, réinitialisation à l'état initial),
 > console noVNC intégrée, mot de passe unique chiffré par VM, interrupteur d'accès par
-> cohorte, **VM de cours** ouvertes pendant les heures de cours, et **vérification des TP**
-> (inspection des VM de cours pour la Correction IA).
+> cohorte, **VM de cours** ouvertes pendant les heures de cours, **vérification des TP**
+> (inspection des VM de cours pour la Correction IA) et **préparation des VM** par un script
+> de l'enseignant.
 
 ## Ce que fait le M1
 
@@ -270,6 +271,8 @@ capability `local/proxmoxvm:managecourse`, enseignants éditeurs et gestionnaire
 - **Réinitialiser** une VM ou **toutes les VM** du cours les remet à leur snapshot `initial`
   (avant un nouveau TP évalué). **Désactiver** supprime définitivement toutes les VM du cours.
 - **Vérification des TP** (v0.7.0) : voir la section dédiée plus bas.
+- **Préparation des VM** (v0.8.0) : un script de l'enseignant exécuté en root dans toutes les
+  VM du cours, avec instantané facultatif ; voir la section dédiée plus bas.
 
 > ⚠️ **Cron chaque minute** obligatoire pour des démarrages/extinctions à l'heure. À
 > l'ouverture d'une séance, toute la classe démarre en même temps : prévoir la RAM (une VM
@@ -369,6 +372,83 @@ supprimée par l'API vie privée de Moodle.
 - Les tests menés depuis une autre machine (scan, connexion SSH) n'apparaissent
   qu'indirectement (échecs SSH, bannissements `fail2ban`).
 - L'état vérifié est celui de la **remise**, pas celui de la date limite.
+
+### Préparation des VM (v0.8.0)
+
+Avant un TP, l'enseignant prépare d'un coup **toutes les VM de cours** avec un script à lui
+(paquets, comptes, fichiers et services de départ du TP). Page **VM du cours → Préparation
+des VM** (`prepare.php`), droit `local/proxmoxvm:preparevms` (enseignant éditeur et
+gestionnaire par défaut).
+
+**Scripts du cours.** Chaque script a un **nom** (par exemple `TPE-M2`), un **contenu** collé
+ou téléversé (fichier `.sh`, 40 000 octets au plus ; fins de ligne Windows et anciens encodages
+convertis), des **arguments** facultatifs, une **durée maximale** (15 min par défaut, plafond
+fixé par l'administrateur : *Durée maximale d'un script de préparation*, 60 min par défaut)
+et une case **Instantané**. Un script n'agit que sur les VM de son cours.
+
+**Exécution.** *Lancer sur toutes les VM* (ou *Lancer sur cette VM*) crée une exécution par
+VM, chacune en tâche adhoc :
+
+- le script est envoyé par l'**agent invité QEMU** (encodé en base64, déposé dans un
+  répertoire temporaire réservé à root), puis exécuté **en root** depuis `/root` : par bash, ou
+  par l'interpréteur de sa ligne `#!`. L'environnement contient `DEBIAN_FRONTEND=noninteractive`,
+  `NEEDRESTART_MODE=a` et `MOODLE_PREP=1` ;
+- les **arguments** arrivent en `$1`, `$2`… Ils sont découpés comme dans un shell, guillemets
+  compris, sans expansion : `$` et `!` restent tels quels. L'entrée standard est `/dev/null`,
+  donc un `read` ne reçoit rien : passez en argument le mot de passe ou les réponses que le
+  script demande ;
+- une **VM allumée** est préparée tout de suite. Une **VM éteinte** est démarrée et maintenue
+  (`holduntil`) sans être ouverte à l'élève, puis rééteinte. Les démarrages se font
+  `maxwake` à la fois et partagent ce plafond avec les inspections. Une préparation et une
+  inspection ne touchent jamais la même VM en même temps ;
+- plusieurs VM sont préparées en parallèle, autant que de processus de tâches adhoc
+  (`task_adhoc_concurrency_limit`, 3 par défaut, à relever pour une grande classe) ;
+- le **tableau d'avancement** donne, par VM : en attente, en cours, réussie, échec, délai
+  dépassé ou erreur, avec le code de sortie, la durée et la fin de la sortie (32 Ko). Un
+  script modifié après son lancement n'est pas exécuté : il faut le relancer.
+
+**Instantané après préparation.** Si la case est cochée, un instantané au nom du script
+(`TPE-M2`) est pris dans chaque VM où le script a réussi. Un ancien instantané du même nom
+est remplacé, et le kit de traçabilité est mis à jour avant, pour qu'il fasse partie de
+l'instantané. La page propose ensuite **Remettre dans cet état** pour une VM, ou pour toutes
+celles qui ont l'instantané. La remise en état passe par la même tâche que la
+réinitialisation : arrêt, restauration, et redémarrage si l'accès est ouvert. Si la
+vérification des TP est active, la trace d'une VM allumée est capturée juste avant. Les élèves
+ne peuvent toujours pas restaurer d'instantané sur leur VM de cours. Sur un stockage **ZFS**,
+Proxmox ne revient qu'au **dernier** instantané d'une VM.
+
+**Trace des corrections.** Une inspection pour la correction commence **après la dernière
+préparation** de la VM si elle a eu lieu pendant la période inspectée. Ainsi, ce qu'a fait le
+script (installation de paquets, fichiers modifiés, comptes créés) n'est pas pris pour le
+travail de l'élève. La page `trace.php` indique quand la période a été raccourcie ainsi.
+
+**Journal et données personnelles.** Chaque exécution est enregistrée dans
+`local_proxmoxvm_preprun` :
+
+- qui l'a lancée, et quand ;
+- le nom et l'empreinte SHA-256 du script ;
+- la VM, le statut et le code de sortie ;
+- la fin de la sortie ;
+- l'instantané pris.
+
+Les scripts sont dans `local_proxmoxvm_prepscript`. Les arguments y sont stockés en clair et
+visibles des enseignants qui peuvent modifier le script : n'y mettez pas de secret qui
+dépasse le TP. Les exécutions sont conservées `traceretentiondays` jours, comme les
+inspections. Elles sont exportées et supprimées par l'API vie privée de Moodle, et supprimées
+avec le cours.
+
+**Écrire un script.**
+- Rendez-le **rejouable** : une seconde exécution ne doit rien casser
+  (`id -u eleve >/dev/null 2>&1 || useradd …`, `install -d`, `apt-get install -y`).
+- Ne comptez pas sur un terminal : pas de `read` interactif, pas de `passwd` sans `chpasswd`.
+- Terminez par `exit 0` si tout va bien ; un code non nul marque la VM en échec.
+- Pas de `reboot` dans le script : l'agent perd la commande et l'exécution finit en erreur.
+  S'il faut redémarrer, faites-le à part, ou laissez l'arrêt qui suit la préparation s'en
+  charger.
+
+**Prérequis.** Les mêmes que la vérification des TP : privilèges de l'agent invité sur le
+rôle du jeton, `qemu-guest-agent` dans le gabarit, et cron chaque minute. La préparation ne
+demande pas que la vérification des TP soit activée dans le cours.
 
 ## Console intégrée (M3)
 

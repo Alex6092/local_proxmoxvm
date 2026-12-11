@@ -188,5 +188,19 @@ if ($hassiteconfig) {
             '365',
             PARAM_INT
         ));
+
+        // -- VM preparation. --------------------------------------------------
+        $settings->add(new admin_setting_heading(
+            'local_proxmoxvm/hdr_prep',
+            get_string('settings_prep', 'local_proxmoxvm'),
+            get_string('settings_prep_desc', 'local_proxmoxvm')
+        ));
+        $settings->add(new admin_setting_configtext(
+            'local_proxmoxvm/prepmaxtimeout',
+            get_string('prepmaxtimeout', 'local_proxmoxvm'),
+            get_string('prepmaxtimeout_desc', 'local_proxmoxvm'),
+            '60',
+            PARAM_INT
+        ));
     }
 }

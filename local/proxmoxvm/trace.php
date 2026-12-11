@@ -246,7 +246,9 @@ if ($trace) {
             ? get_string('trace_kit_version', 'local_proxmoxvm', (int) $vm['tptrace'])
             : get_string('trace_kit_none', 'local_proxmoxvm'),
         get_string('trace_window', 'local_proxmoxvm') => userdate($row->timefrom, $strdatetime) . ' → '
-            . userdate($row->timeto, $strdatetime),
+            . userdate($row->timeto, $strdatetime)
+            . (!empty($result['prepared']['name']) ? html_writer::div(get_string('trace_afterprep', 'local_proxmoxvm',
+                s($result['prepared']['name'])), 'small text-muted') : ''),
         get_string('trace_woke', 'local_proxmoxvm') => get_string(!empty($row->woke) ? 'yes' : 'no'),
         get_string('trace_sha256', 'local_proxmoxvm') => html_writer::tag('code', s($row->sha256), ['class' => 'small']),
     ];

@@ -283,6 +283,16 @@ if (!empty($settings->verifyenabled)) {
     echo html_writer::div('', 'mb-4');
 }
 
+// -- VM preparation. ----------------------------------------------------------
+
+if (has_capability('local/proxmoxvm:preparevms', $context)) {
+    echo $OUTPUT->heading(get_string('prep', 'local_proxmoxvm'), 3);
+    echo html_writer::div(get_string('prep_course_desc', 'local_proxmoxvm'), 'mb-2');
+    echo $OUTPUT->single_button(new moodle_url('/local/proxmoxvm/prepare.php', ['id' => $course->id]),
+        get_string('prep_openpage', 'local_proxmoxvm'), 'get', ['type' => 'secondary']);
+    echo html_writer::div('', 'mb-4');
+}
+
 // -- Students' VMs. -----------------------------------------------------------
 
 echo $OUTPUT->heading(get_string('coursevms_list', 'local_proxmoxvm'), 3);

@@ -17,6 +17,7 @@
 namespace local_proxmoxvm\task;
 
 use local_proxmoxvm\course_vm;
+use local_proxmoxvm\prep\runner;
 use local_proxmoxvm\trace\api as trace_api;
 use local_proxmoxvm\vm_access;
 use local_proxmoxvm\vm_manager;
@@ -79,6 +80,16 @@ class reconcile extends \core\task\scheduled_task {
             }
         } catch (\Throwable $e) {
             mtrace('local_proxmoxvm trace purge failed: ' . $e->getMessage());
+        }
+
+        // VM preparation: runs older than the same retention period.
+        try {
+            $purged = runner::purge();
+            if ($purged) {
+                mtrace("local_proxmoxvm: {$purged} old VM preparation run(s) deleted.");
+            }
+        } catch (\Throwable $e) {
+            mtrace('local_proxmoxvm preparation purge failed: ' . $e->getMessage());
         }
     }
 }

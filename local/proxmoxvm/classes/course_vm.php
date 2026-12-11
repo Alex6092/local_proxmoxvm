@@ -304,6 +304,7 @@ class course_vm {
         }
         $DB->delete_records(self::TABLE, ['courseid' => $courseid]);
         $DB->delete_records(trace\api::TABLE, ['courseid' => $courseid]);
+        prep\runner::course_deleted($courseid);
     }
 
     // -- Teacher actions. -----------------------------------------------------

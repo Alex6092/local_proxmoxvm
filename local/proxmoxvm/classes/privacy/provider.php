@@ -22,6 +22,7 @@ use core_privacy\local\request\approved_userlist;
 use core_privacy\local\request\contextlist;
 use core_privacy\local\request\userlist;
 use core_privacy\local\request\writer;
+use local_proxmoxvm\prep\runner;
 use local_proxmoxvm\trace\api as trace_api;
 use local_proxmoxvm\vm_manager;
 
@@ -67,6 +68,17 @@ class provider implements
             'timecollected' => 'privacy:metadata:local_proxmoxvm_trace:timecollected',
         ], 'privacy:metadata:local_proxmoxvm_trace');
 
+        $collection->add_database_table(runner::RUNS, [
+            'userid'      => 'privacy:metadata:local_proxmoxvm_preprun:userid',
+            'launchedby'  => 'privacy:metadata:local_proxmoxvm_preprun:launchedby',
+            'output'      => 'privacy:metadata:local_proxmoxvm_preprun:output',
+            'timecreated' => 'privacy:metadata:local_proxmoxvm_preprun:timecreated',
+        ], 'privacy:metadata:local_proxmoxvm_preprun');
+
+        $collection->add_database_table(runner::SCRIPTS, [
+            'usermodified' => 'privacy:metadata:local_proxmoxvm_prepscript:usermodified',
+        ], 'privacy:metadata:local_proxmoxvm_prepscript');
+
         return $collection;
     }
 
@@ -77,7 +89,9 @@ class provider implements
     public static function get_contexts_for_userid(int $userid): contextlist {
         global $DB;
         $contextlist = new contextlist();
-        if (vm_manager::get_user_vms($userid) || $DB->record_exists(trace_api::TABLE, ['userid' => $userid])) {
+        if (vm_manager::get_user_vms($userid) || $DB->record_exists(trace_api::TABLE, ['userid' => $userid])
+                || $DB->record_exists_select(runner::RUNS, 'userid = ? OR launchedby = ?', [$userid, $userid])
+                || $DB->record_exists(runner::SCRIPTS, ['usermodified' => $userid])) {
             $contextlist->add_system_context();
         }
         return $contextlist;
@@ -91,6 +105,10 @@ class provider implements
         if ($context instanceof \context_system) {
             $userlist->add_from_sql('userid', "SELECT userid FROM {local_proxmoxvm}", []);
             $userlist->add_from_sql('userid', "SELECT userid FROM {local_proxmoxvm_trace}", []);
+            $userlist->add_from_sql('userid', "SELECT userid FROM {local_proxmoxvm_preprun}", []);
+            $userlist->add_from_sql('launchedby', "SELECT launchedby FROM {local_proxmoxvm_preprun} WHERE launchedby > 0", []);
+            $userlist->add_from_sql('usermodified', "SELECT usermodified FROM {local_proxmoxvm_prepscript} "
+                . "WHERE usermodified > 0", []);
         }
     }
 
@@ -145,6 +163,64 @@ class provider implements
                 (object) ['inspections' => $traces]
             );
         }
+
+        // VM preparation: scripts run in the user's course VMs, scripts
+        // launched or saved by the user (teacher).
+        $runs = [];
+        foreach ($DB->get_records(runner::RUNS, ['userid' => $userid], 'timecreated ASC') as $run) {
+            $runs[] = (object) [
+                'courseid'     => $run->courseid,
+                'script'       => $run->scriptname,
+                'status'       => $run->status,
+                'exitcode'     => $run->exitcode,
+                'snapshot'     => $run->snapshotname,
+                'timecreated'  => userdate($run->timecreated),
+                'timefinished' => $run->timefinished ? userdate($run->timefinished) : '',
+                'output'       => $run->output,
+            ];
+        }
+        $launched = [];
+        foreach ($DB->get_records(runner::RUNS, ['launchedby' => $userid], 'timecreated ASC') as $run) {
+            $launched[] = (object) [
+                'courseid'    => $run->courseid,
+                'script'      => $run->scriptname,
+                'sha256'      => $run->sha256,
+                'vmid'        => $run->vmid,
+                'timecreated' => userdate($run->timecreated),
+            ];
+        }
+        $scripts = [];
+        foreach ($DB->get_records(runner::SCRIPTS, ['usermodified' => $userid], 'timemodified ASC') as $script) {
+            $scripts[] = (object) [
+                'courseid'     => $script->courseid,
+                'name'         => $script->name,
+                'sha256'       => $script->sha256,
+                'timemodified' => userdate($script->timemodified),
+            ];
+        }
+        if ($runs || $launched || $scripts) {
+            writer::with_context(\context_system::instance())->export_data(
+                [get_string('pluginname', 'local_proxmoxvm'), get_string('prep', 'local_proxmoxvm')],
+                (object) ['preparedvms' => $runs, 'launched' => $launched, 'scripts' => $scripts]
+            );
+        }
+    }
+
+    /**
+     * Remove a user from the preparation data: runs in their VMs are deleted,
+     * the scripts they launched or saved lose their name.
+     *
+     * @param array $userids
+     */
+    protected static function delete_preparation_data(array $userids): void {
+        global $DB;
+        if (!$userids) {
+            return;
+        }
+        list($insql, $params) = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED);
+        $DB->delete_records_select(runner::RUNS, "userid $insql", $params);
+        $DB->set_field_select(runner::RUNS, 'launchedby', 0, "launchedby $insql", $params);
+        $DB->set_field_select(runner::SCRIPTS, 'usermodified', 0, "usermodified $insql", $params);
     }
 
     /**
@@ -155,6 +231,8 @@ class provider implements
         if ($context instanceof \context_system) {
             $DB->delete_records('local_proxmoxvm');
             $DB->delete_records(trace_api::TABLE);
+            $DB->delete_records(runner::RUNS);
+            $DB->set_field(runner::SCRIPTS, 'usermodified', 0);
         }
     }
 
@@ -166,6 +244,7 @@ class provider implements
         if (in_array(CONTEXT_SYSTEM, $contextlist->get_contextlevels())) {
             $DB->delete_records('local_proxmoxvm', ['userid' => $contextlist->get_user()->id]);
             $DB->delete_records(trace_api::TABLE, ['userid' => $contextlist->get_user()->id]);
+            self::delete_preparation_data([(int) $contextlist->get_user()->id]);
         }
     }
 
@@ -185,5 +264,6 @@ class provider implements
         list($insql, $params) = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED);
         $DB->delete_records_select('local_proxmoxvm', "userid $insql", $params);
         $DB->delete_records_select(trace_api::TABLE, "userid $insql", $params);
+        self::delete_preparation_data($userids);
     }
 }

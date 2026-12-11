@@ -75,6 +75,18 @@ $capabilities = [
         ],
     ],
 
+    // Prepare the course VMs of a course: save scripts and run them as root in
+    // every course VM (teachers of the course).
+    'local/proxmoxvm:preparevms' => [
+        'riskbitmask'  => RISK_DATALOSS | RISK_PERSONAL,
+        'captype'      => 'write',
+        'contextlevel' => CONTEXT_COURSE,
+        'archetypes'   => [
+            'editingteacher' => CAP_ALLOW,
+            'manager'        => CAP_ALLOW,
+        ],
+    ],
+
     // Receive a course VM when the course enables them (students).
     'local/proxmoxvm:coursevm' => [
         'captype'      => 'read',

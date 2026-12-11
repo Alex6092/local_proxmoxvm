@@ -17,6 +17,7 @@
 namespace local_proxmoxvm\trace;
 
 use local_proxmoxvm\course_vm;
+use local_proxmoxvm\prep\runner;
 use local_proxmoxvm\proxmox\client;
 use local_proxmoxvm\task\install_trace;
 use local_proxmoxvm\vm_access;
@@ -99,7 +100,8 @@ class api {
      * @return array status, message, vm{name, vmid, hostname, ips, os, users, tptrace},
      *     events[{t, kind: cmd|sudo|apt|login|service|f2b, user, text, source}], untimed[{user, text}],
      *     histories[], files[{path, t, size, owner}], flags[], stats{}, checks{id: {exitcode, stdout,
-     *     stderr, ms, timeout, skipped}}, errors[], since, until, collectedat, woke, traceid.
+     *     stderr, ms, timeout, skipped}}, errors[], since, until, collectedat, woke, traceid,
+     *     prepared{name, at}: the window starts after this preparation script (null: none ran in it).
      */
     public static function inspect(int $courseid, int $userid, int $from, int $to, array $checks = [],
             bool $wake = true, string $initiator = '', string $purpose = self::PURPOSE_CORRECTION): array {
@@ -137,6 +139,14 @@ class api {
         $vmlock = $factory->get_lock('inspect_' . $record->id, 30, 1800);
         if (!$vmlock) {
             return self::failure(self::STATUS_BUSY, 'inspection in progress');
+        }
+
+        // A preparation script ran in the VM during the window: start after
+        // it, so that what it did (packages, files, accounts) is not taken for
+        // the student's work.
+        $prepared = runner::last_preparation((int) $record->id, $from, $to);
+        if ($prepared) {
+            $from = (int) $prepared->timefinished;
         }
 
         $client = new client();
@@ -184,6 +194,9 @@ class api {
         $result['woke'] = $woke;
         $result['vm']['name'] = (string) $record->name;
         $result['vm']['vmid'] = $vmid;
+        if ($prepared) {
+            $result['prepared'] = ['name' => (string) $prepared->scriptname, 'at' => (int) $prepared->timefinished];
+        }
         if ($result['status'] !== self::STATUS_BUSY) {
             $result['traceid'] = self::store($record, $purpose, $initiator, $checks, $from, $to, $result);
         }
@@ -342,18 +355,19 @@ class api {
 
     /**
      * Take a free wake slot (at most "maxwake" VMs started at once for
-     * inspections).
+     * inspections and preparations).
      *
      * @param \core\lock\lock_factory $factory
+     * @param int $lifetime Longest time the slot may be held (seconds).
      * @return \core\lock\lock|null
      */
-    protected static function wake_slot($factory) {
+    public static function wake_slot($factory, int $lifetime = 1800) {
         $max = (int) get_config('local_proxmoxvm', 'maxwake');
         if ($max <= 0) {
             $max = 4;
         }
         for ($i = 1; $i <= $max; $i++) {
-            $lock = $factory->get_lock('wake_' . $i, 0, 1800);
+            $lock = $factory->get_lock('wake_' . $i, 0, $lifetime);
             if ($lock) {
                 return $lock;
             }
@@ -362,13 +376,13 @@ class api {
     }
 
     /**
-     * Shut a VM started for an inspection down again, unless its access
-     * opened in the meantime (the student's slot began).
+     * Shut a VM started for an inspection (or a preparation) down again,
+     * unless its access opened in the meantime (the student's slot began).
      *
      * @param client $client
      * @param \stdClass $record
      */
-    protected static function shutdown_if_closed(client $client, \stdClass $record): void {
+    public static function shutdown_if_closed(client $client, \stdClass $record): void {
         global $DB;
         $fresh = $DB->get_record(vm_manager::TABLE, ['id' => $record->id]);
         if (!$fresh) {
@@ -401,7 +415,7 @@ class api {
      * @param client $client
      * @param \stdClass $record
      */
-    protected static function update_kit(client $client, \stdClass $record): void {
+    public static function update_kit(client $client, \stdClass $record): void {
         global $DB;
         if (!self::kit_outdated($record)) {
             return;
@@ -467,6 +481,7 @@ class api {
             'collectedat' => time(),
             'woke' => false,
             'traceid' => 0,
+            'prepared' => null,
         ];
     }
 

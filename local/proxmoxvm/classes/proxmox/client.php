@@ -299,10 +299,12 @@ class client {
      * @param string $program Absolute path of the program, without arguments.
      * @param string $input Standard input.
      * @param int $timeout Seconds.
+     * @param int $interval Seconds between two status reads.
      * @return array{exitcode: int, out: string, err: string, truncated: bool}
      * @throws \moodle_exception on agent error or timeout.
      */
-    public function agent_run(string $node, int $vmid, string $program, string $input = '', int $timeout = 60): array {
+    public function agent_run(string $node, int $vmid, string $program, string $input = '', int $timeout = 60,
+            int $interval = 1): array {
         $pid = $this->agent_exec($node, $vmid, $program, $input);
         $start = time();
         while (true) {
@@ -318,7 +320,7 @@ class client {
             if ((time() - $start) >= $timeout) {
                 throw new \moodle_exception('erroragenttimeout', 'local_proxmoxvm');
             }
-            sleep(1);
+            sleep(max(1, $interval));
         }
     }
 
